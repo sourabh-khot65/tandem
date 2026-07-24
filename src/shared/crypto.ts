@@ -150,6 +150,37 @@ export function verifySignature(payload: string, signature: string, token: strin
   return timingSafeEqual(Buffer.from(expected), Buffer.from(signature));
 }
 
+// --- Incoming message resolution (fail-closed: never leak raw ciphertext) ---
+
+export interface IncomingMessageResolution {
+  ok: boolean; // false => untrusted/undecryptable; caller must drop, never display payload.content
+  content?: string; // present only when ok is true; never the raw ciphertext
+  reason?: 'unverified' | 'undecryptable';
+}
+
+/**
+ * Resolve a peer message's displayable content. Fails closed: if the message
+ * is signed but can't be verified (including "no local token yet"), or is
+ * encrypted but can't be decrypted, this returns ok:false rather than ever
+ * handing back the raw ciphertext as if it were content.
+ */
+export function resolveIncomingContent(
+  payload: { content: string; signature?: string; encrypted?: boolean; from: string; timestamp: number },
+  workspaceToken: string,
+): IncomingMessageResolution {
+  if (payload.signature) {
+    const sigPayload = `${payload.from}:${payload.timestamp}:${payload.content}`;
+    const verified = !!workspaceToken && verifySignature(sigPayload, payload.signature, workspaceToken);
+    if (!verified) return { ok: false, reason: 'unverified' };
+  }
+  if (payload.encrypted) {
+    const decrypted = workspaceToken ? decryptMessage(payload.content, workspaceToken) : null;
+    if (decrypted === null) return { ok: false, reason: 'undecryptable' };
+    return { ok: true, content: decrypted };
+  }
+  return { ok: true, content: payload.content };
+}
+
 // --- Content sanitization ---
 
 /** Escape XML-like tags to prevent prompt injection via channel tags */

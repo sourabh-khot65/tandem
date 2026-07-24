@@ -10,6 +10,7 @@ import {
   decryptMessage,
   signMessage,
   verifySignature,
+  resolveIncomingContent,
   sanitizeContent,
 } from '../../src/shared/crypto.js';
 
@@ -199,6 +200,65 @@ describe('signMessage / verifySignature', () => {
     const sig = signMessage(val, token);
     const enc = encryptMessage(val, token);
     expect(sig).not.toBe(enc);
+  });
+});
+
+// ─── Incoming Message Resolution (fail-closed) ───────────────────────
+
+describe('resolveIncomingContent', () => {
+  const token = 'workspace-token-abc';
+  const from = 'Alice';
+  const timestamp = 1_700_000_000_000;
+
+  function buildPayload(plaintext: string, signingToken = token, encTokenValue = token) {
+    const content = encryptMessage(plaintext, encTokenValue);
+    const signature = signMessage(`${from}:${timestamp}:${content}`, signingToken);
+    return { content, signature, encrypted: true, from, timestamp };
+  }
+
+  it('decrypts a correctly signed, correctly encrypted message', () => {
+    const payload = buildPayload('hello peer');
+    const result = resolveIncomingContent(payload, token);
+    expect(result.ok).toBe(true);
+    expect(result.content).toBe('hello peer');
+  });
+
+  it('passes plaintext through when the message was never signed or encrypted', () => {
+    const payload = { content: 'plain status update', from, timestamp };
+    const result = resolveIncomingContent(payload, token);
+    expect(result).toEqual({ ok: true, content: 'plain status update' });
+  });
+
+  it('NEVER returns raw ciphertext when the local token is empty (the regression)', () => {
+    const payload = buildPayload('sensitive coordination note');
+    const result = resolveIncomingContent(payload, '');
+    expect(result.ok).toBe(false);
+    expect(result.content).toBeUndefined();
+    // The core assertion: whatever we return, it must not be (or contain) the ciphertext.
+    expect(JSON.stringify(result)).not.toContain(payload.content);
+  });
+
+  it('rejects when the local token cannot verify the signature (wrong/stale token)', () => {
+    const payload = buildPayload('hello peer');
+    const result = resolveIncomingContent(payload, 'a-different-token');
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('unverified');
+    expect(result.content).toBeUndefined();
+  });
+
+  it('rejects an encrypted message with no signature and no way to decrypt', () => {
+    const content = encryptMessage('no signature here', token);
+    const result = resolveIncomingContent({ content, encrypted: true, from, timestamp }, '');
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('undecryptable');
+  });
+
+  it('treats a tampered signature as unverified even with the right token', () => {
+    const payload = buildPayload('hello peer');
+    payload.signature = payload.signature.slice(0, -1) + (payload.signature.slice(-1) === 'A' ? 'B' : 'A');
+    const result = resolveIncomingContent(payload, token);
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe('unverified');
   });
 });
 

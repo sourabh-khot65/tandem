@@ -4,7 +4,7 @@ import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprot
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { generateUsername } from '../shared/names.js';
-import { sanitizeContent, decryptMessage, verifySignature } from '../shared/crypto.js';
+import { sanitizeContent, resolveIncomingContent } from '../shared/crypto.js';
 import {
   loadWorkspaceConfig,
   clearWorkspaceConfig,
@@ -206,25 +206,27 @@ export async function startChannelServer(): Promise<void> {
         const p = msg.payload;
         state.stats.messagesReceived++;
 
-        // Verify signature if present
-        if (p.signature && state.workspaceToken) {
-          const sigPayload = `${p.from}:${p.timestamp}:${p.content}`;
-          if (!verifySignature(sigPayload, p.signature, state.workspaceToken)) {
-            process.stderr.write(`[intandem] WARNING: message from "${p.from}" failed signature verification\n`);
-            break; // drop unverified messages
-          }
+        // Fail closed: resolveIncomingContent never returns raw ciphertext.
+        // If it can't verify or decrypt (including "no local token yet",
+        // e.g. right after a hub restart), drop the message but tell the
+        // agent why — never leave it silent, never show it the blob.
+        const resolved = resolveIncomingContent(p, state.workspaceToken);
+        if (!resolved.ok) {
+          const reasonText =
+            resolved.reason === 'unverified'
+              ? 'could not be verified (signature check failed or no local key yet)'
+              : 'could not be decrypted (local session key may be out of sync)';
+          process.stderr.write(`[intandem] WARNING: message from "${p.from}" ${reasonText} — dropped\n`);
+          mcp.notification({
+            method: 'notifications/claude/channel',
+            params: {
+              content: `A message from ${sanitizeContent(p.from)} ${reasonText}. Try intandem_rejoin if this persists.`,
+              meta: { type: 'status', event: 'message_rejected', peer: p.from },
+            },
+          });
+          break;
         }
-
-        // Decrypt if encrypted
-        let content = p.content;
-        if (p.encrypted && state.workspaceToken) {
-          const decrypted = decryptMessage(p.content, state.workspaceToken);
-          if (decrypted === null) {
-            process.stderr.write(`[intandem] WARNING: failed to decrypt message from "${p.from}"\n`);
-            break;
-          }
-          content = decrypted;
-        }
+        let content = resolved.content!;
 
         // Build notification content with code refs if present
         let notificationContent = sanitizeContent(content);
