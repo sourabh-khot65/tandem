@@ -2,7 +2,7 @@
 
 Real-time multi-agent collaboration for [Claude Code](https://docs.anthropic.com/en/docs/claude-code).
 
-InTandem connects up to 5 Claude Code sessions into a shared workspace with end-to-end encrypted messaging, a persistent task board, structured findings, and automatic peer discovery. It runs as an MCP server — no external infrastructure required.
+InTandem connects up to 5 Claude Code sessions into a shared workspace with encrypted messaging, a persistent task board, structured findings, and automatic peer discovery. It runs as an MCP server — no external infrastructure required.
 
 ## Install
 
@@ -174,7 +174,7 @@ If the tunnel drops, InTandem retries automatically and notifies connected peers
 
 ## Security
 
-- **E2E encryption** — AES-256-GCM with HKDF-derived keys (RFC 5869). The hub routes ciphertext; it cannot read message content.
+- **Message encryption** — AES-256-GCM with HKDF-derived keys (RFC 5869). The hub routes and stores messages as ciphertext, but it holds the workspace token the keys come from, so run it on a machine you trust. Tasks, findings, and variables are not encrypted this way.
 - **Message signing** — HMAC-SHA256 with constant-time verification. The hub enforces sender identity on every message.
 - **Invite resolution** — One-time auth tickets with 30-second TTL, rate-limited to 5 attempts per minute per IP.
 - **Task ownership** — Claimed tasks are protected; only the assignee can mutate status. The hub enforces `createdBy` on new tasks.
@@ -201,7 +201,7 @@ src/
 
 **Hub** — A WebSocket server that authenticates peers, routes encrypted messages, manages the task board, stores findings and workspace variables, and maintains an activity log in SQLite.
 
-**Channel** — An MCP server that Claude Code spawns as a subprocess. Handles E2E encryption/decryption, connection lifecycle with automatic reconnect, and translates between MCP tool calls and hub protocol messages.
+**Channel** — An MCP server that Claude Code spawns as a subprocess. Handles message encryption/decryption, connection lifecycle with automatic reconnect, and translates between MCP tool calls and hub protocol messages.
 
 Data is stored at `~/.tandem/` — session configs in `sessions/`, workspace databases in `data/`.
 
