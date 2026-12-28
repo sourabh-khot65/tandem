@@ -114,6 +114,8 @@ export interface PeerInfo {
   connectedAt: number;
   lastActiveAt: number; // timestamp of last message/action
   workingOn?: string; // what file/task they're focused on
+  cwd?: string; // working directory the peer announced
+  tools?: string[]; // MCP servers the peer announced
 }
 
 export type TaskPriority = 'critical' | 'high' | 'medium' | 'low';

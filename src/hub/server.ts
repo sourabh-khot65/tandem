@@ -39,6 +39,8 @@ interface ConnectedPeer {
   lastMessageAt: number;
   messageCount: number; // rolling window for rate limiting
   alive: boolean; // ping/pong liveness tracking
+  cwd?: string; // last announced capabilities, kept so a dashboard opened later can show them
+  tools?: string[];
 }
 
 interface Workspace {
@@ -311,8 +313,13 @@ export class TandemHub {
           workspace.inviteCode = msg.inviteCode;
           this.inviteCodes.set(msg.inviteCode, workspace);
           break;
-        case 'capabilities':
+        case 'capabilities': {
           // Store and broadcast peer capabilities
+          const self = workspace.peers.get(peerUsername);
+          if (self) {
+            self.cwd = msg.cwd;
+            self.tools = msg.tools;
+          }
           this.broadcastToWorkspace(
             workspace,
             {
@@ -324,6 +331,7 @@ export class TandemHub {
             peerUsername,
           );
           break;
+        }
         case 'activity_log_request':
           this.send(ws, { kind: 'activity_log', entries: workspace.db.getActivityLog(msg.limit ?? 30) });
           break;
@@ -1334,6 +1342,8 @@ export class TandemHub {
         username,
         connectedAt: peer.connectedAt,
         lastActiveAt: peer.lastMessageAt || peer.connectedAt,
+        cwd: peer.cwd,
+        tools: peer.tools,
       });
     }
 

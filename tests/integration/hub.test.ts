@@ -903,6 +903,22 @@ describe('dashboard', () => {
       ws.close();
     });
 
+    it('includes announced tools for a dashboard that connects later', async () => {
+      const { ws: bob } = await connectAndAuth(th.url, th.token, 'Bob', 'sess-bob');
+      sendMsg(bob, { kind: 'capabilities', username: 'Bob', cwd: '/projects/app', tools: ['grafana'] });
+      await collect(bob, 200);
+
+      const ws = new WebSocket(th.url);
+      await new Promise<void>((r) => ws.on('open', r));
+      sendMsg(ws, { kind: 'auth', token: th.token, username: '__dashboard__', sessionId: '__dashboard__' });
+      const sync = await waitFor(ws, (m) => m.kind === 'dashboard_sync');
+      if (sync.kind === 'dashboard_sync') {
+        expect(sync.peers[0]).toMatchObject({ username: 'Bob', cwd: '/projects/app', tools: ['grafana'] });
+      }
+      ws.close();
+      bob.close();
+    });
+
     it('does not appear in peer list', async () => {
       const dashWs = new WebSocket(th.url);
       await new Promise<void>((r) => dashWs.on('open', r));
