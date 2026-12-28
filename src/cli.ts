@@ -8,6 +8,7 @@ import {
   clearWorkspaceConfig,
   cleanStaleSessions,
 } from './shared/config.js';
+import { clearInbox, inboxKey, pruneInboxes } from './shared/inbox.js';
 import { findRunningHub, spawnHub, stopHub } from './shared/hub-lifecycle.js';
 import { parseInvite, createShortInvite } from './shared/crypto.js';
 import { resolveShortCode, validateConnection } from './shared/invite.js';
@@ -56,8 +57,10 @@ function ensureMcpJson(): void {
 
 function printClaude(): void {
   console.log();
-  console.log('  Start Claude Code with InTandem enabled:');
-  console.log('    claude --dangerously-load-development-channels server:intandem');
+  console.log('  Start Claude Code (the InTandem plugin hooks deliver peer messages):');
+  console.log('    claude');
+  console.log('  Optional push mode instead of hooks:');
+  console.log('    INTANDEM_DELIVERY=channel claude --dangerously-load-development-channels server:intandem');
 }
 
 async function cmdStart(): Promise<void> {
@@ -347,6 +350,8 @@ async function main(): Promise<void> {
     case 'cleanup':
       clearWorkspaceConfig();
       cleanStaleSessions();
+      clearInbox(inboxKey());
+      pruneInboxes();
       break;
     case 'help':
     case '--help':

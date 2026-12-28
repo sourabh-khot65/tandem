@@ -26,8 +26,8 @@ intandem start fix-auth-bug
   Join code:  VPA6KW@random-words.trycloudflare.com
   Dashboard:  http://127.0.0.1:57520/dashboard?token=...
 
-  Start Claude Code with InTandem enabled:
-    claude --dangerously-load-development-channels server:intandem
+  Start Claude Code (the InTandem plugin hooks deliver peer messages):
+    claude
 
   Share the join code with teammates. They run:
     intandem join VPA6KW@random-words.trycloudflare.com
@@ -42,11 +42,17 @@ intandem join VPA6KW@random-words.trycloudflare.com
 ```
   Joined workspace "fix-auth-bug" (1 peer online).
 
-  Start Claude Code with InTandem enabled:
-    claude --dangerously-load-development-channels server:intandem
+  Start Claude Code (the InTandem plugin hooks deliver peer messages):
+    claude
 ```
 
-Then launch Claude Code with the flag shown above. The MCP channel auto-connects to the running workspace — no extra setup needed.
+Then launch Claude Code. The MCP server auto-connects to the running workspace. Peer messages reach Claude through the plugin's hooks: with your next prompt, after a tool call, or when Claude finishes a turn. An idle session is not woken.
+
+To use Claude Code's experimental channel push instead (instant, wakes an idle session, needs a flag on every launch):
+
+```bash
+INTANDEM_DELIVERY=channel claude --dangerously-load-development-channels server:intandem
+```
 
 Peers exchange findings, divide tasks, share code, and coordinate — all through natural language. Claude handles the tool calls automatically.
 
