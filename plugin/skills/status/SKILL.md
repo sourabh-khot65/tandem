@@ -1,6 +1,6 @@
 ---
 name: status
-description: Check InTandem workspace status — connection health, online peers, and workspace info. Use when the user asks if they're connected or who's online.
+description: Check InTandem workspace status: connection health, online peers and workspace info. Use only when the user asks about their InTandem connection or who is online in the InTandem workspace.
 ---
 
 Check InTandem status:

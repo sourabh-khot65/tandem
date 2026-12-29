@@ -1,6 +1,6 @@
 ---
 name: board
-description: View and manage the InTandem shared task board. Use when the user asks about tasks, progress, or what peers are working on.
+description: View and manage the InTandem shared task board. Use only when the user mentions InTandem, or is connected to an InTandem workspace and asks about its board, its tasks or what peers are working on. Not for the session's own to-do list.
 ---
 
 Show the InTandem task board:

@@ -15,7 +15,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'intandem_create',
     description:
-      'Create a new pair programming workspace. Starts a hub and returns a join code to share with teammates. Works across machines automatically.',
+      'Start an InTandem workspace on this machine and get a join code for teammates. Use only when the user asks to create or start an InTandem workspace. It replaces a workspace this machine is already hosting. Returns the join code and a dashboard link.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -27,7 +27,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'intandem_join',
     description:
-      'Join a teammate\'s workspace using their invite code (e.g. "ABC123" for local, "ABC123@host" for remote, or a full join code)',
+      'Join an InTandem workspace with the code a teammate gave the user ("ABC123", "ABC123@host" or a full join code). Use only when the user asks to join InTandem and supplies the code.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -38,7 +38,8 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_send',
-    description: 'Send a message to peers in the workspace',
+    description:
+      'Send a message to peers in the InTandem workspace. Peers are other people\'s Claude Code sessions; for your own subagents or background sessions use Claude Code\'s own tools. Types: question (you need an answer), handoff (your output is their input; needs "to"), finding (something a peer should know), status (progress, no answer needed), chat, review, task, context. A message with "to", and any broadcast except a status, interrupts the receiving session; a status broadcast waits for its user\'s next prompt. Do not answer a message that only acknowledges yours.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -48,19 +49,25 @@ export const TOOL_DEFINITIONS = [
           description: 'Message type: finding, task, question, status, handoff, review, or chat',
         },
         message: { type: 'string' as const, description: 'The message content' },
-        to: { type: 'string' as const, description: 'Specific peer username (omit to broadcast to all)' },
+        to: {
+          type: 'string' as const,
+          description: 'Peer username exactly as intandem_peers shows it. Omit to broadcast to all.',
+        },
       },
       required: ['type', 'message'],
     },
   },
   {
     name: 'intandem_board',
-    description: 'View the shared task board',
+    annotations: { readOnlyHint: true },
+    description:
+      "Read the shared InTandem task board: each task with its id, status, owner and result. This is the team's board, separate from your own to-do list.",
     inputSchema: { type: 'object' as const, properties: {} },
   },
   {
     name: 'intandem_add_task',
-    description: 'Add a new task to the shared board',
+    description:
+      'Add one task to the shared InTandem board for a peer to claim. For several tasks use intandem_plan. Not for your own to-do list.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -83,7 +90,8 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_claim_task',
-    description: 'Claim a task from the shared board',
+    description:
+      'Take a task from the shared InTandem board so peers see it is yours. Do this before starting it. Fails if another peer already claimed it.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -105,7 +113,8 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_update_task',
-    description: 'Update a task status on the shared board',
+    description:
+      'Set the status of a task on the shared InTandem board. Attach "result" when marking it done, so peers can read the outcome from the board.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -126,7 +135,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'intandem_plan',
     description:
-      'Create a work plan: multiple tasks at once, optionally assigned to peers. Use this when starting a collaborative session to break work into pieces.',
+      "Put several tasks on the shared InTandem board in one call, optionally assigned to peers and with dependencies. Use when work is being split between peers. Unrelated to Claude Code's plan mode.",
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -160,7 +169,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'intandem_share',
     description:
-      'Share a code file or snippet with peers. Includes the actual code content so peers can see exactly what you are looking at.',
+      'Send peers an excerpt of a file with its content (path, line range and text). Use when a peer needs to see the exact code. The text leaves this machine, so never share secrets or credentials.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -188,6 +197,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_get_var',
+    annotations: { readOnlyHint: true },
     description: 'Get a shared workspace variable. Use key "*" to list all variables.',
     inputSchema: {
       type: 'object' as const,
@@ -202,7 +212,9 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_peers',
-    description: 'See who is online in the workspace',
+    annotations: { readOnlyHint: true },
+    description:
+      'List who is online in the InTandem workspace, with the exact usernames to use in "to", and the connection health.',
     inputSchema: { type: 'object' as const, properties: {} },
   },
   {
@@ -251,6 +263,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_findings',
+    annotations: { readOnlyHint: true },
     description: 'Query structured findings. Filter by severity or service. Returns all findings if no filters.',
     inputSchema: {
       type: 'object' as const,
@@ -266,6 +279,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_activity_log',
+    annotations: { readOnlyHint: true },
     description:
       'View the workspace activity log — timestamped history of joins, leaves, task changes, messages, and other events',
     inputSchema: {
@@ -277,18 +291,20 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_leave',
-    description: 'Disconnect from the current workspace',
+    description:
+      'Leave the InTandem workspace. If this session created it, the workspace stops for every peer. Returns a session summary.',
     inputSchema: { type: 'object' as const, properties: {} },
   },
   {
     name: 'intandem_rejoin',
-    description: 'Reconnect to a previously joined workspace using saved config (no join code needed)',
+    description:
+      'Reconnect to the InTandem workspace this folder last used, with no code. Use after intandem_leave or a dropped connection.',
     inputSchema: { type: 'object' as const, properties: {} },
   },
   {
     name: 'intandem_lock',
     description:
-      'Acquire an advisory lock on a file before editing it. Prevents other peers from editing the same file simultaneously. Locks auto-expire after 5 minutes. Always lock files before editing and unlock when done.',
+      'Take an advisory lock on a file so peers know you are editing it. Use before editing a file while another peer is online in the same repository; not needed when you are alone in the workspace. Expires after 5 minutes. A denied lock means a peer holds it: do not edit that file. Advisory only: it does not block writes on disk.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -300,8 +316,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_unlock',
-    description:
-      'Release an advisory lock on a file after you are done editing it. Always unlock files when your edits are complete.',
+    description: 'Release your lock on a file once your edits to it are finished.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -312,6 +327,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_locks',
+    annotations: { readOnlyHint: true },
     description: 'View all active file locks in the workspace. Shows who has what files locked and when locks expire.',
     inputSchema: { type: 'object' as const, properties: {} },
   },
@@ -349,6 +365,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_ownership',
+    annotations: { readOnlyHint: true },
     description:
       'View the workspace territory map: which peer owns which files and directories, with notes. Check this before starting work on a new area.',
     inputSchema: { type: 'object' as const, properties: {} },
@@ -413,6 +430,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_specs',
+    annotations: { readOnlyHint: true },
     description: 'List specs in the workspace. Filter by status (proposed, approved, withdrawn) or see all.',
     inputSchema: {
       type: 'object' as const,
@@ -427,6 +445,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: 'intandem_get_spec',
+    annotations: { readOnlyHint: true },
     description: 'Get a specific spec with all its reviews and current status.',
     inputSchema: {
       type: 'object' as const,

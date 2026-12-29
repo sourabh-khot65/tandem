@@ -1,6 +1,6 @@
 ---
 name: join-workspace
-description: Join an existing InTandem workspace using an invite code from a teammate. Use when the user pastes a code like "ABC123", "ABC123@host", or a full join code, or says they want to join a session.
+description: Join an existing InTandem workspace with an invite code from a teammate. Use only when the user asks to join InTandem (or an intandem workspace) and gives a code such as "ABC123", "ABC123@host" or a full join code.
 ---
 
 Join an InTandem workspace:

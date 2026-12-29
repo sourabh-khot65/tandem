@@ -610,6 +610,15 @@ describe('handleToolCall — connected state', () => {
     expect(getResultText(result)).toContain('Locked "src/auth.ts"');
   });
 
+  it('calls sent together each get their own answer', async () => {
+    const [a, b] = await Promise.all([
+      handleToolCall('intandem_lock', { file: 'src/a.ts' }, conn, state),
+      handleToolCall('intandem_lock', { file: 'src/b.ts' }, conn, state),
+    ]);
+    expect(getResultText(a)).toContain('Locked "src/a.ts"');
+    expect(getResultText(b)).toContain('Locked "src/b.ts"');
+  });
+
   it('intandem_locks shows active locks', async () => {
     await handleToolCall('intandem_lock', { file: 'src/auth.ts' }, conn, state);
     await sleep(100);

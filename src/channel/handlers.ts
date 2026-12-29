@@ -173,7 +173,25 @@ function waitForBoard(state: ChannelState): Promise<TaskItem[]> {
   });
 }
 
-export async function handleToolCall(
+// The hub's replies carry no request id and each kind has one waiting slot, so tool calls Claude
+// sends in parallel run one at a time; otherwise one takes the other's answer and the other hangs.
+const queues = new WeakMap<ChannelState, Promise<unknown>>();
+
+export function handleToolCall(
+  name: string,
+  args: Record<string, unknown>,
+  conn: HubConnection,
+  state: ChannelState,
+): Promise<ToolResult> {
+  const run = (queues.get(state) ?? Promise.resolve()).then(() => dispatch(name, args, conn, state));
+  queues.set(
+    state,
+    run.catch(() => undefined),
+  );
+  return run;
+}
+
+async function dispatch(
   name: string,
   args: Record<string, unknown>,
   conn: HubConnection,
@@ -813,7 +831,8 @@ async function handleClaimOwnership(
   const note = args.note as string | undefined;
 
   return new Promise((resolve) => {
-    state.pendingOwnResultResolve = (result: string) => resolve(text(result));
+    const done = `Claimed ${patterns.join(', ')}. Peers are warned when they lock files inside it.`;
+    state.pendingOwnResultResolve = (result: string) => resolve(text(result === 'Done.' ? done : result));
     conn.send({ kind: 'own_claim', patterns, note });
     setTimeout(() => {
       if (state.pendingOwnResultResolve) {
@@ -833,7 +852,8 @@ async function handleReleaseOwnership(
   const patterns = args.patterns as string[] | undefined;
 
   return new Promise((resolve) => {
-    state.pendingOwnResultResolve = (result: string) => resolve(text(result));
+    const done = patterns?.length ? `Released ${patterns.join(', ')}.` : 'Released all your ownership claims.';
+    state.pendingOwnResultResolve = (result: string) => resolve(text(result === 'Done.' ? done : result));
     conn.send({ kind: 'own_release', patterns });
     setTimeout(() => {
       if (state.pendingOwnResultResolve) {
