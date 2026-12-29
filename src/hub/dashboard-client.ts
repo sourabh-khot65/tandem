@@ -3,8 +3,18 @@
 export const CLIENT_SCRIPT = `(function(){
   let state={workspace:null,peers:[],tasks:[],locks:[],claims:[],findings:[],specs:[],vars:[],activity:[],messages:[]};
   let ws=null,reconnectDelay=1000,lostTimer=null;
-  let expandedSpecs={},expandedFindings={},actFilter='',peerFocus=null,drawerFor=null,hiddenNew=0;
+  let expandedSpecs={},expandedFindings={},actFilter='',actCat='all',peerFocus=null,drawerFor=null,hiddenNew=0;
+  // synced: the first dashboard_sync has arrived. intro: the next overview render plays the count-up once.
+  let synced=false,intro=false;
   const baseTitle=document.title;
+  // Record mode (?ws=<id>): an ended workspace, read once over HTTP. No socket, no toasts, nothing to invite to.
+  const recId=new URLSearchParams(location.search).get('ws'),record=recId!==null;
+  // People in the activity log. In a record nobody is online, so they stand in for the member list.
+  function tookPart(){
+    const s=[];
+    state.activity.forEach(a=>{if(a.actor!=='system'&&s.indexOf(a.actor)<0)s.push(a.actor)});
+    return s;
+  }
   // What each member's agent announced: {cwd, tools}. Shown so people know whose agent can run what.
   const caps=new Map();
 
@@ -34,7 +44,9 @@ export const CLIENT_SCRIPT = `(function(){
     caret:'<path d="m9 6 6 6-6 6"/>',
     dot:'<circle cx="12" cy="12" r="2.500"/>',
     sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2.500v2M12 19.500v2M2.500 12h2M19.500 12h2M5.300 5.300l1.400 1.400M17.300 17.300l1.400 1.400M5.300 18.700l1.400-1.400M17.300 6.700l1.400-1.400"/>',
-    moon:'<path d="M20 14.500A8 8 0 0 1 9.500 4a8 8 0 1 0 10.500 10.500z"/>'
+    moon:'<path d="M20 14.500A8 8 0 0 1 9.500 4a8 8 0 1 0 10.500 10.500z"/>',
+    folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2.500h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    shield:'<path d="M12 3 4.500 6v5.500c0 4.500 3 8 7.500 9.500 4.500-1.500 7.500-5 7.500-9.500V6z"/><path d="m9 12 2.200 2.200L15 10.500"/>'
   };
   function ic(k,s){
     s=s||16;
@@ -51,6 +63,7 @@ export const CLIENT_SCRIPT = `(function(){
     {id:'vars',label:'Variables',sub:'Key\\u2013value pairs shared with every member'},
     {id:'messages',label:'Messages',sub:'Recent messages between members'}
   ];
+  if(record){TABS[0].sub='As it stood when it ended';document.querySelector('.ws-sub').textContent='Ended'}
   $('nav').innerHTML=TABS.map((t,i)=>'<button class="nav-btn'+(i?'':' active')+'" data-tab="'+t.id+'" role="tab" aria-selected="'+(!i)+'">'+
     ic(t.id)+'<span>'+t.label+'</span>'+(i?'<span class="nav-ct" id="nc-'+t.id+'">0</span>':'')+'</button>').join('');
   $('searchIc').innerHTML=ic('search',18);$('searchBtnIc').innerHTML=ic('search');$('filterIc').innerHTML=ic('search',15);
@@ -66,7 +79,7 @@ export const CLIENT_SCRIPT = `(function(){
     return '<span class="av'+(cls?' '+cls:'')+'" style="--c:'+colorFor(n)+'" title="'+esc(n)+'">'+esc(initials(n))+'</span>';
   }
   function who(n){
-    return '<span class="who pn" data-n="'+esc(n)+'" title="View '+esc(n)+'">'+av(n,'xs')+'<span>'+esc(n)+'</span></span>';
+    return '<button class="who pn" data-n="'+esc(n)+'" title="View '+esc(n)+'">'+av(n,'xs')+'<span>'+esc(n)+'</span></button>';
   }
   function bdg(text,color,plain){
     return '<span class="bdg'+(plain?' plain':'')+'" style="--c:'+color+'">'+esc(text)+'</span>';
@@ -134,17 +147,54 @@ export const CLIENT_SCRIPT = `(function(){
   });
   $('searchBtn').onclick=()=>openSearch();
   $('actFilterIn').addEventListener('input',e=>{actFilter=e.target.value.trim().toLowerCase();renderActivity()});
+  $('actChips').addEventListener('click',e=>{
+    const c=e.target.closest('[data-cat]');
+    if(c){actCat=c.getAttribute('data-cat');renderActivity()}
+  });
   $('actFilterIn').addEventListener('keydown',e=>{if(e.key==='Escape'){e.target.value='';actFilter='';renderActivity();e.target.blur()}});
 
-  // Toast
-  function toast(text,kind){
-    const icons={ok:'check',info:'users',warn:'findings'};
-    const c=$('toasts'),t=document.createElement('div');
+  // Toast: at most three, gone after 5s unless the pointer rests on it. With o.go it is a button that opens the item.
+  // Title and body are peer data, so they are set as text, never as HTML.
+  function toast(title,kind,o){
+    if(record)return;
+    o=o||{};
+    const icons={ok:'check',info:'users',warn:'findings',err:'tasks',msg:'messages'};
+    const c=$('toasts'),t=document.createElement(o.go?'button':'div');
     t.className='toast'+(kind?' '+kind:'');
-    t.innerHTML=ic(icons[kind]||'dot');
-    const tx=document.createElement('span');tx.textContent=text;
-    t.appendChild(tx);c.appendChild(t);
-    setTimeout(()=>{t.classList.add('out');setTimeout(()=>t.remove(),160)},2800);
+    t.innerHTML='<span class="toast-ic">'+ic(o.ic||icons[kind]||'dot',14)+'</span><span class="toast-x"><b></b><span></span></span>';
+    t.querySelector('b').textContent=title;
+    const b=t.querySelector('.toast-x span');
+    if(o.body)b.textContent=o.body;else b.remove();
+    let timer=null,left=5000,since=0;
+    const close=()=>{clearTimeout(timer);t.classList.add('out');setTimeout(()=>t.remove(),220)};
+    const run=()=>{since=Date.now();timer=setTimeout(close,left)};
+    t.onmouseenter=()=>{clearTimeout(timer);left=Math.max(600,left-(Date.now()-since))};
+    t.onmouseleave=run;
+    if(o.go)t.onclick=()=>{close();o.go()};
+    c.appendChild(t);
+    while(c.children.length>3)c.firstChild.remove();
+    run();
+  }
+  // Accent wash on an item that just arrived or was jumped to
+  function flash(attr,val,scroll){
+    requestAnimationFrame(()=>{
+      const el=[...document.querySelectorAll('['+attr+']')].find(x=>x.getAttribute(attr)===val);
+      if(!el)return;
+      if(scroll)el.scrollIntoView({block:'center'});
+      el.classList.remove('hit');void el.offsetWidth;el.classList.add('hit');
+    });
+  }
+  function countUp(root){
+    if(matchMedia('(prefers-reduced-motion:reduce)').matches)return;
+    root.querySelectorAll('[data-count]').forEach(el=>{
+      const to=parseInt(el.getAttribute('data-count'),10)||0,t0=performance.now();
+      if(!to)return;
+      (function step(now){
+        const k=Math.min(1,(now-t0)/700);
+        el.textContent=String(Math.round(to*(1-Math.pow(1-k,3))));
+        if(k<1&&el.isConnected)requestAnimationFrame(step);
+      })(t0);
+    });
   }
 
   // E2E decryption: peer messages are AES-256-GCM encrypted with a key
@@ -197,6 +247,7 @@ export const CLIENT_SCRIPT = `(function(){
     if(changed)renderMessages();
   }
 
+  function fmtClock(ts){return new Date(ts).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
   function fmtTime(ts){return new Date(ts).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'})}
   function dur(ms){
     const s=Math.max(0,Math.floor(ms/1000));
@@ -212,9 +263,15 @@ export const CLIENT_SCRIPT = `(function(){
     const w=Math.max(0,Math.min(100,Math.round(frac*100)));
     return '<span class="bar"'+(color?' style="--c:'+color+'"':'')+'><i style="width:'+w+'%"></i></span>';
   }
-  function emptyHtml(icon,title,hint){
-    return '<div class="card empty"><div class="empty-ic">'+ic(icon,20)+'</div><div class="empty-t">'+title+'</div>'+
-      (hint?'<div class="empty-h">'+hint+'</div>':'')+'</div>';
+  // Empty state: icon, one line, and the tool or phrase that fills the view. cmd is escaped here.
+  function emptyIn(icon,title,hint,cmd,sm){
+    return '<div class="empty'+(sm?' sm':'')+'"><div class="empty-ic">'+ic(icon,sm?16:20)+'</div><div class="empty-t">'+title+'</div>'+
+      (hint?'<div class="empty-h">'+hint+'</div>':'')+(cmd?'<code class="empty-cmd">'+esc(cmd)+'</code>':'')+'</div>';
+  }
+  function emptyHtml(icon,title,hint,cmd){return '<div class="card">'+emptyIn(icon,title,hint,cmd)+'</div>'}
+  function invitePhrase(){
+    const code=state.workspace&&state.workspace.inviteCode;
+    return code?'Join intandem workspace: '+code:'';
   }
   function setNum(id,v){$(id).textContent=String(v)}
 
@@ -252,19 +309,26 @@ export const CLIENT_SCRIPT = `(function(){
   function memberSub(p){
     if(p.workingOn)return esc(p.workingOn);
     const t=state.tasks.find(x=>x.assignee===p.username&&x.status==='in_progress')||state.tasks.find(x=>x.assignee===p.username&&x.status==='claimed');
-    return t?'Working on '+esc(t.title):'Online for '+dur(Date.now()-p.connectedAt);
+    return t?esc(t.title):'Online for '+dur(Date.now()-p.connectedAt);
   }
 
   // Render: Members
   function renderPeers(){
     const list=$('peerList');
+    if(record){
+      const m=tookPart();
+      list.innerHTML=m.map(n=>'<button class="member pn'+(peerFocus?(n===peerFocus?' focused':' dimmed'):'')+'" data-n="'+esc(n)+'" title="View '+esc(n)+'">'+av(n)+
+        '<span class="m-t"><span class="m-name">'+esc(n)+'</span></span></button>').join('')||'<div class="side-empty">Nobody in the log</div>';
+      $('peerLbl').textContent=String(m.length);
+      return;
+    }
     if(!state.peers.length){
       list.innerHTML='<div class="side-empty">No one is connected yet</div>';
     }else{
       list.innerHTML=state.peers.map(p=>{
         const cls='member pn'+(peerFocus?(p.username===peerFocus?' focused':' dimmed'):'');
-        return '<div class="'+cls+'" data-n="'+esc(p.username)+'" title="View '+esc(p.username)+'">'+av(p.username,'on')+
-          '<div class="m-t"><div class="m-name">'+esc(p.username)+'</div><div class="m-sub">'+memberSub(p)+'</div></div></div>';
+        return '<button class="'+cls+'" data-n="'+esc(p.username)+'" title="View '+esc(p.username)+'">'+av(p.username,'on')+
+          '<span class="m-t"><span class="m-name">'+esc(p.username)+'</span><span class="m-sub">'+memberSub(p)+'</span></span></button>';
       }).join('');
     }
     const max=(state.workspace&&state.workspace.maxPeers)||5;
@@ -286,6 +350,7 @@ export const CLIENT_SCRIPT = `(function(){
 
   // Render: Overview
   function startedAt(){
+    if(record&&state.createdAt)return state.createdAt;
     const ts=state.activity.map(a=>a.timestamp).concat(state.peers.map(p=>p.connectedAt));
     return ts.length?Math.min.apply(null,ts):Date.now();
   }
@@ -306,11 +371,12 @@ export const CLIENT_SCRIPT = `(function(){
     return a;
   }
   function sparkline(){
+    if(record)return '';
     const N=30,now=Date.now(),b=new Array(N).fill(0);
     state.activity.forEach(a=>{const i=N-1-Math.floor((now-a.timestamp)/60000);if(i>=0&&i<N)b[i]++});
     const max=Math.max.apply(null,b)||1;
     return '<div class="spark-w"><span class="spark" aria-hidden="true">'+b.map(n=>'<i'+(n?' style="height:'+Math.round(6+24*n/max)+'px"':' class="z"')+'></i>').join('')+
-      '</span><small>Activity, last 30 minutes</small></div>';
+      '</span><small class="micro">Activity \\u00B7 last 30 min</small></div>';
   }
   function toolsCard(){
     const by=new Map();
@@ -319,9 +385,45 @@ export const CLIENT_SCRIPT = `(function(){
       by.get(t).push(p.username);
     }));
     const names=[...by.keys()].sort();
-    let h='<div class="card sec"><div class="card-h">'+ic('plug')+'Tools in this room <span class="card-ct">'+names.length+'</span></div>';
-    if(!names.length)return h+'<div class="empty sm"><div class="empty-h">Each member\\u2019s agent announces the MCP servers it can use. Ask a teammate\\u2019s agent to run a tool you do not have access to.</div></div></div>';
+    let h='<div class="card sec"><div class="card-h">Tools in this room <span class="card-ct">'+names.length+'</span></div>';
+    if(!names.length)return h+emptyIn('plug','No tools announced','Each agent announces the MCP servers it can use, so you can ask a teammate\\u2019s agent to run one you lack.','',true)+'</div>';
     return h+names.map(t=>'<div class="tool-row"><span class="chip">'+esc(t)+'</span><span class="flex1"></span><span class="stack">'+by.get(t).map(n=>av(n,'xs')).join('')+'</span></div>').join('')+'</div>';
+  }
+  // Team lane: who is here, what they hold and what their agent can reach
+  function lane(p){
+    const n=p.username,c=caps.get(n)||{};
+    const t=state.tasks.find(x=>x.assignee===n&&x.status==='in_progress')||state.tasks.find(x=>x.assignee===n&&x.status==='claimed');
+    const locks=state.locks.filter(l=>l.lockedBy===n),tools=c.tools||[];
+    const base=x=>String(x).replace(/[\\\\/]+$/,'').split(/[\\\\/]/).pop();
+    const row=(k,v,none)=>'<span class="lane-k">'+k+'</span><span class="lane-v'+(v?'':' none')+'">'+(v||none)+'</span>';
+    const chips=(list,max,f)=>list.slice(0,max).map(x=>'<span class="chip" title="'+esc(x)+'">'+esc(f?f(x):x)+'</span>').join('')+
+      (list.length>max?'<span class="mono">+'+(list.length-max)+'</span>':'');
+    return '<button class="card lift lane pn" data-n="'+esc(n)+'" aria-label="View '+esc(n)+'">'+
+      '<span class="lane-h">'+av(n,'md on')+'<span class="m-t"><span class="m-name">'+esc(n)+'</span><span class="m-sub">online '+dur(Date.now()-p.connectedAt)+'</span></span>'+
+      '<span class="lane-a">'+(p.lastActiveAt?'active '+ago(p.lastActiveAt):'')+'</span></span>'+
+      '<span class="lane-b">'+
+      row('Task',t?'<span class="sdot" style="--c:'+(statusColor[t.status]||'var(--dim)')+'" title="'+esc(t.status.replace('_',' '))+'"></span><span class="mono">'+esc(t.id)+'</span><span class="t">'+esc(t.title)+'</span>'
+        :(p.workingOn?'<span class="t">'+esc(p.workingOn)+'</span>':''),'No task claimed')+
+      row('Files',chips(locks.map(l=>l.filePath),2,base),'No locks held')+
+      row('Tools',chips(tools,2),'None announced')+
+      row('Folder',c.cwd?'<span class="mono t">'+esc(base(c.cwd))+'</span>':'','Not announced')+
+      '</span></button>';
+  }
+  function progressCard(v){
+    const n=v.tasks.length;
+    let h='<div class="card sec"><div class="card-h">Task progress</div>';
+    if(!n)return h+emptyIn('tasks','No tasks on the board','Agents add tasks and claim them from the shared board.','intandem_add_task',true)+'</div>';
+    const segs=[['open','Open','var(--faint)'],['claimed','Claimed','var(--blue)'],['in_progress','In progress','var(--amber)'],['blocked','Blocked','var(--red)'],['done','Done','var(--mint)']]
+      .map(s=>({l:s[1],c:s[2],n:v.tasks.filter(t=>t.status===s[0]).length}));
+    const done=segs[4].n,C=2*Math.PI*42,pct=Math.round(done/n*100);
+    h+='<div class="prog"><div class="ring" role="img" aria-label="'+done+' of '+n+' tasks done">'+
+      '<svg viewBox="0 0 104 104" width="104" height="104"><circle class="ring-bg" cx="52" cy="52" r="42" fill="none" stroke-width="8"/>'+
+      (done?'<circle class="ring-fg" cx="52" cy="52" r="42" fill="none" stroke-width="8" stroke-dasharray="'+C.toFixed(1)+'" stroke-dashoffset="'+(C*(1-done/n)).toFixed(1)+'"/>':'')+
+      '</svg><div class="ring-c"><b><span data-count="'+pct+'">'+pct+'</span>%</b><span>done</span></div></div>'+
+      '<div class="prog-b"><b>'+done+' of '+n+' tasks done</b><span>'+(n-done?(n-done)+' still open, '+(segs[1].n+segs[2].n)+' being worked on':'Everything on the board is finished')+'</span>'+
+      '<div class="sbar" aria-hidden="true">'+segs.filter(s=>s.n).map(s=>'<i style="--n:'+s.n+';--c:'+s.c+'" title="'+s.l+': '+s.n+'"></i>').join('')+'</div>'+
+      '<div class="lgd">'+segs.map(s=>'<span><span class="sdot" style="--c:'+s.c+'"></span>'+s.l+' <b>'+s.n+'</b></span>').join('')+'</div></div></div>';
+    return h+'</div>';
   }
   function renderOverview(){
     const v=V();
@@ -330,95 +432,108 @@ export const CLIENT_SCRIPT = `(function(){
     const active=v.tasks.filter(t=>t.status!=='done').length,done=v.tasks.length-active;
     const inProg=v.tasks.filter(t=>t.status==='in_progress'||t.status==='claimed').length;
     const urgent=v.findings.filter(f=>f.severity==='critical'||f.severity==='high').length;
+    const first=intro;intro=false;
+    const num=n=>'<span data-count="'+n+'">'+n+'</span>';
     function stat(tab,icon,label,val,sub){
-      return '<button class="card stat" data-goto="'+tab+'"><div class="stat-l">'+ic(icon)+label+'</div>'+
+      return '<button class="card lift stat" data-goto="'+tab+'"><div class="stat-l">'+ic(icon,14)+label+'</div>'+
         '<div class="stat-v">'+val+'</div><div class="stat-s">'+sub+'</div></button>';
     }
-    let h='<div class="hero"><div><h2>'+esc((state.workspace&&state.workspace.name)||$('wsName').textContent)+'</h2>'+
-      '<p><span>'+ic('clock',14)+'Running for '+dur(Date.now()-startedAt())+'</span>'+
-      '<span>'+ic('locks',14)+'Messages are end-to-end encrypted</span></p></div><span class="flex1"></span>'+sparkline()+'</div>';
+    const wid=state.workspace&&state.workspace.id;
+    let h='<div class="hero"><div class="hero-t"><div class="eyebrow micro">Workspace'+(wid?' \\u00B7 '+esc(wid):'')+'</div>'+
+      '<h2>'+esc((state.workspace&&state.workspace.name)||$('wsName').textContent)+'</h2>'+
+      '<p><span>'+ic('clock',14)+(record?'Ended '+ago(state.endedAt)+(state.endedAt>startedAt()?', ran for '+dur(state.endedAt-startedAt()):''):'Running for '+dur(Date.now()-startedAt()))+'</span>'+
+      '<span>'+ic('shield',14)+'End-to-end encrypted</span></p></div><span class="flex1"></span>'+sparkline()+'</div>';
     if(code&&state.peers.length<2){
-      const phrase='Join intandem workspace: '+code;
+      const phrase=invitePhrase();
       h+='<div class="card banner"><div class="banner-ic">'+ic('users',18)+'</div>'+
-        '<div><b>Invite a teammate</b><span>They type <code>'+esc(phrase)+'</code> in their own Claude Code session.</span></div>'+
+        '<div class="banner-t"><b>Invite a teammate</b><span>They type <code>'+esc(phrase)+'</code> in their own Claude Code session.</span></div>'+
         '<span class="flex1"></span><button class="btn primary" data-copy="'+esc(phrase)+'">Copy invite</button></div>';
     }
     h+='<div class="stats">'+
-      stat('activity','users','Members online',state.peers.length+'<small> / '+max+'</small>',v.activity.length+(v.activity.length===1?' event':' events')+' so far')+
-      stat('tasks','tasks','Open tasks',active,inProg+' being worked on \\u00B7 '+done+' done')+
-      stat('findings','findings','Findings',v.findings.length,urgent?urgent+' critical or high':'None critical or high')+
-      stat('locks','locks','Files locked',v.locks.length,v.claims.length+' owned '+(v.claims.length===1?'area':'areas'))+
+      stat('activity','users',record?'Members':'Members online',record?num(tookPart().length):num(state.peers.length)+'<small> / '+max+'</small>',v.activity.length+(v.activity.length===1?' event':' events')+(record?' recorded':' so far'))+
+      stat('tasks','tasks','Open tasks',num(active),inProg+' being worked on \\u00B7 '+done+' done')+
+      stat('findings','findings','Findings',num(v.findings.length),urgent?urgent+' critical or high':'None critical or high')+
+      stat('locks','locks','Files locked',num(v.locks.length),v.claims.length+' owned '+(v.claims.length===1?'area':'areas'))+
       '</div>';
 
-    h+='<div class="cols"><div>';
-    const att=attention(v);
-    if(att.length){
-      h+='<div class="card sec"><div class="card-h">Needs attention <span class="card-ct">'+att.length+'</span></div>'+
-        att.slice(0,6).map(x=>'<button class="att" data-goto="'+x.tab+'"><span class="ev-ic" style="--c:'+x.c+'">'+ic(x.ic,14)+'</span>'+
-          '<span class="att-t"><b>'+esc(x.t)+'</b><span>'+esc(x.s)+'</span></span>'+ic('caret',14)+'</button>').join('')+'</div>';
-    }
-    const recent=v.activity.slice(-7).reverse();
-    h+='<div class="card sec"><div class="card-h">Recent activity<button class="more" data-goto="activity">View all</button></div>'+
-      (recent.length?recent.map(e=>actRow(e,'')).join('')
-        :'<div class="empty sm"><div class="empty-ic">'+ic('activity',20)+'</div><div class="empty-t">No activity yet</div><div class="empty-h">Joins, tasks, locks and findings show up here as they happen.</div></div>')+
-      '</div></div><div>';
+    if(record){
+      const m=tookPart();
+      h+='<div class="sec"><div class="sec-h">Team <span class="card-ct">'+m.length+'</span></div><div class="card">'+
+        (m.length?'<div class="dr-chips" style="padding:16px;gap:8px 20px">'+m.map(who).join('')+'</div>'
+          :emptyIn('users','Nobody in the log','The activity log names no members.','',true))+'</div></div>';
+    }else h+='<div class="sec"><div class="sec-h">Team <span class="card-ct">'+state.peers.length+' / '+max+'</span></div>'+
+      (state.peers.length?'<div class="lanes">'+state.peers.map(lane).join('')+'</div>'
+        :'<div class="card">'+emptyIn('users','No one is connected','A session appears here as soon as it joins.',invitePhrase(),true)+'</div>')+'</div>';
 
-    h+='<div class="card sec"><div class="card-h">Team <span class="card-ct">'+state.peers.length+'</span></div>';
-    if(!state.peers.length){
-      h+='<div class="empty sm"><div class="empty-t">No one is connected</div></div>';
-    }else{
-      h+=state.peers.map(p=>{
-        const n=p.username;
-        const nt=state.tasks.filter(t=>t.assignee===n&&t.status!=='done').length;
-        const nl=state.locks.filter(l=>l.lockedBy===n).length;
-        return '<div class="team-row pn" data-n="'+esc(n)+'">'+av(n,'on')+
-          '<div class="m-t"><div class="m-name">'+esc(n)+'</div><div class="m-sub">'+memberSub(p)+'</div></div>'+
-          '<div class="team-meta">'+(nt?bdg(nt+(nt===1?' task':' tasks'),'var(--amber)',true):'')+(nl?bdg(nl+(nl===1?' lock':' locks'),'var(--blue)',true):'')+'</div></div>';
-      }).join('');
-    }
-    h+='</div>'+toolsCard();
-    if(v.tasks.length){
-      h+='<div class="card sec prog"><div class="prog-l"><b>Task progress</b><span>'+done+' of '+v.tasks.length+' done</span></div>'+
-        bar(done/v.tasks.length)+'</div>';
-    }
-    $('panelOverview').innerHTML=h+'</div></div>';
+    const att=attention(v);
+    h+='<div class="cols even">'+progressCard(v)+
+      '<div class="card sec"><div class="card-h">Needs attention <span class="card-ct">'+att.length+'</span></div>'+
+      (att.length?att.slice(0,5).map(x=>'<button class="att" data-goto="'+x.tab+'"><span class="ev-ic" style="--c:'+x.c+'">'+ic(x.ic,14)+'</span>'+
+        '<span class="att-t"><b>'+esc(x.t)+'</b><span>'+esc(x.s)+'</span></span>'+ic('caret',14)+'</button>').join('')
+        :emptyIn('check','All clear','No blocked tasks, unclaimed urgent work or unlinked severe findings.','',true))+'</div></div>';
+
+    const recent=v.activity.slice(-6);
+    h+='<div class="cols"><div class="card sec"><div class="card-h">Recent activity<button class="more" data-goto="activity">View all</button></div>'+
+      (recent.length?'<div class="tl">'+timeline(recent)+'</div>'
+        :emptyIn('activity','No activity yet','Joins, tasks, locks and findings show up here as they happen.',invitePhrase(),true))+
+      '</div>'+toolsCard()+'</div>';
+    const el=$('panelOverview');
+    el.classList.toggle('intro',first);
+    el.innerHTML=h;
+    if(first)countUp(el);
   }
 
   // Render: Activity
   function catFor(a){
-    if(a.indexOf('joined')>=0)return['plus','var(--green)'];
-    if(a.indexOf('left')>=0)return['minus','var(--faint)'];
-    if(a.indexOf('finding')>=0)return['findings','var(--red)'];
-    if(a.indexOf('spec')>=0)return['specs','var(--purple)'];
-    if(a.indexOf('lock')>=0)return['locks','var(--blue)'];
-    if(a.indexOf('task')>=0)return['tasks','var(--amber)'];
-    if(a.indexOf('variable')>=0||a.indexOf('var')===0)return['vars','var(--teal)'];
-    return['dot','var(--dim)'];
+    if(a.indexOf('joined')>=0)return['plus','var(--mint)','members'];
+    if(a.indexOf('left')>=0)return['minus','var(--faint)','members'];
+    if(a.indexOf('finding')>=0)return['findings','var(--red)','findings'];
+    if(a.indexOf('spec')>=0)return['specs','var(--purple)','other'];
+    if(a.indexOf('lock')>=0||a.indexOf('owner')>=0)return['locks','var(--blue)','files'];
+    if(a.indexOf('task')>=0)return['tasks','var(--amber)','tasks'];
+    if(a.indexOf('variable')>=0||a.indexOf('var')===0)return['vars','var(--teal)','other'];
+    return['dot','var(--dim)','other'];
   }
   function actRow(e,cls){
     const sys=e.actor==='system';
     const cat=catFor(e.action);
-    const txt=e.action+(e.detail?' '+e.detail:'');
+    const txt=e.action.replace(/_/g,' ')+(e.detail?' '+e.detail:'');
     const hi=esc(txt).replace(/\\[([^\\]]+)\\]/g,'<span class="hl">$1</span>');
-    const name=sys?'<span class="ev-who">System</span>':'<span class="ev-who pn" data-n="'+esc(e.actor)+'">'+esc(e.actor)+'</span>';
-    return '<div class="ev'+cls+'"><span class="ev-ic" style="--c:'+cat[1]+'">'+ic(cat[0],14)+'</span>'+
+    const name=sys?'<span class="ev-who">System</span>':'<button class="ev-who pn" data-n="'+esc(e.actor)+'">'+esc(e.actor)+'</button>';
+    return '<div class="ev'+cls+'">'+(sys?'<span class="ev-ic">'+ic('dot',14)+'</span>':av(e.actor))+
       '<div class="ev-b">'+name+' <span class="ev-what">'+hi+'</span></div>'+
+      '<span class="ev-c" style="--c:'+cat[1]+'">'+ic(cat[0],14)+'</span>'+
       '<time class="ev-t" title="'+fmtTime(e.timestamp)+'">'+ago(e.timestamp)+'</time></div>';
   }
+  // Timeline, newest first. A gap of more than five minutes starts a new group.
+  function timeline(rows,newest){
+    const r=rows.slice().reverse(),groups=[];
+    r.forEach((e,i)=>{
+      if(!i||r[i-1].timestamp-e.timestamp>300000)groups.push([]);
+      groups[groups.length-1].push(e);
+    });
+    return groups.map(g=>'<div class="tl-g"><b>'+(Date.now()-g[0].timestamp<300000?'Now':fmtClock(g[0].timestamp))+'</b>'+g.length+(g.length===1?' event':' events')+'</div>'+
+      g.map((e,i)=>actRow(e,(i?'':' f')+(i===g.length-1?' l':'')+(e===newest?' new':''))).join('')).join('');
+  }
+  const ACT_CATS=[['all','All'],['tasks','Tasks'],['files','Files'],['findings','Findings'],['members','Members']];
   function renderActivity(highlightLast){
     const all=V().activity;
-    const rows=all.filter(e=>!actFilter||(e.actor+' '+e.action+' '+(e.detail||'')).toLowerCase().indexOf(actFilter)>=0);
-    const total=state.activity.length;
-    $('feedCt').textContent=(actFilter||peerFocus?rows.length+' of ':'')+total+(total===1?' event':' events');
+    $('actChips').innerHTML=ACT_CATS.map(c=>{
+      const n=c[0]==='all'?all.length:all.filter(e=>catFor(e.action)[2]===c[0]).length;
+      return '<button class="fchip" data-cat="'+c[0]+'" aria-pressed="'+(actCat===c[0])+'">'+c[1]+'<i>'+n+'</i></button>';
+    }).join('');
+    const rows=all.filter(e=>(actCat==='all'||catFor(e.action)[2]===actCat)&&
+      (!actFilter||(e.actor+' '+e.action+' '+(e.detail||'')).toLowerCase().indexOf(actFilter)>=0));
+    const total=state.activity.length,narrowed=actFilter||peerFocus||actCat!=='all';
+    $('feedCt').textContent=(narrowed?rows.length+' of ':'')+total+(total===1?' event':' events');
     const feed=$('activityFeed');
     if(!total){
-      feed.innerHTML=emptyHtml('activity','No activity yet','Joins, tasks, locks, specs and findings show up here as they happen.');
+      feed.innerHTML=emptyHtml('activity','No activity yet','Joins, tasks, locks, specs and findings show up here as they happen.',invitePhrase());
     }else if(!rows.length){
-      feed.innerHTML=peerFocus&&!actFilter?emptyFor('activity','They have not done anything yet')
-        :emptyHtml('search','No matches','Nothing matches \\u201C'+esc(actFilter)+'\\u201D. Press Esc to clear the filter.');
+      feed.innerHTML=peerFocus&&!actFilter&&actCat==='all'?emptyFor('activity','They have not done anything yet')
+        :emptyHtml('search','No matching events',actFilter?'Nothing matches \\u201C'+esc(actFilter)+'\\u201D. Press Esc in the filter box to clear it.':'Nothing of this type has happened yet. Choose All to see everything.');
     }else{
-      const last=state.activity[total-1];
-      feed.innerHTML='<div class="card">'+rows.slice().reverse().map(e=>actRow(e,highlightLast&&e===last?' new':'')).join('')+'</div>';
+      feed.innerHTML='<div class="card tl">'+timeline(rows,highlightLast?state.activity[total-1]:null)+'</div>';
     }
   }
 
@@ -426,7 +541,11 @@ export const CLIENT_SCRIPT = `(function(){
   const priColor={critical:'var(--red)',high:'var(--amber)',medium:'var(--blue)',low:'var(--dim)'};
   function renderTasks(){
     const bk={open:[],blocked:[],claimed:[],in_progress:[],done:[]};
-    for(const t of V().tasks)(bk[t.status]||bk.open).push(t);
+    const tasks=V().tasks;
+    for(const t of tasks)(bk[t.status]||bk.open).push(t);
+    $('kanban').hidden=!tasks.length;$('tasksEmpty').hidden=!!tasks.length;
+    if(!tasks.length)$('tasksEmpty').innerHTML=peerFocus&&state.tasks.length?emptyFor('tasks','They have no tasks')
+      :emptyHtml('tasks','The board is empty','Agents add tasks here, claim them and mark them done. Ask yours to plan the work.','intandem_add_task');
 
     function depsLine(t){
       if(!t.dependsOn||!t.dependsOn.length)return '';
@@ -437,7 +556,7 @@ export const CLIENT_SCRIPT = `(function(){
       return '<div class="t-deps">Waits on '+parts+'</div>';
     }
     function card(t){
-      let h='<div class="card t-card '+esc(t.status)+'" data-tid="'+esc(t.id)+'" data-task="'+esc(t.id)+'" tabindex="0" role="button">';
+      let h='<div class="card lift t-card '+esc(t.status)+'" data-tid=""'+esc(t.id)+'" data-task="'+esc(t.id)+'" tabindex="0" role="button">';
       h+='<div class="t-title">'+esc(t.title)+'</div>';
       h+=depsLine(t);
       h+='<div class="t-meta"><span class="t-id">'+esc(t.id)+'</span>';
@@ -450,14 +569,14 @@ export const CLIENT_SCRIPT = `(function(){
     }
     function col(id,items,color,label){
       $(id).innerHTML='<div class="k-hdr"><span class="k-dot" style="--c:'+color+'"></span>'+label+
-        '<span class="k-cnt">'+items.length+'</span></div>'+(items.map(card).join('')||'<div class="k-empty">No tasks</div>');
+        '<span class="k-cnt">'+items.length+'</span></div>'+(items.map(card).join('')||'<div class="k-empty">Nothing here</div>');
     }
-    col('colOpen',[...bk.open,...bk.blocked],'var(--faint)','Open');
+    col('colOpen',[...bk.blocked,...bk.open],'var(--faint)','Open');
     col('colClaimed',bk.claimed,'var(--blue)','Claimed');
     col('colProgress',bk.in_progress,'var(--amber)','In progress');
-    col('colDone',bk.done,'var(--green)','Done');
+    col('colDone',bk.done,'var(--mint)','Done');
   }
-  document.querySelector('.kanban').addEventListener('keydown',e=>{
+  $('kanban').addEventListener('keydown',e=>{
     if(e.key==='Enter'&&e.target.getAttribute('data-task'))openDrawer(e.target.getAttribute('data-task'),'task');
   });
 
@@ -471,7 +590,7 @@ export const CLIENT_SCRIPT = `(function(){
     const v=V(),locks=v.locks,claims=v.claims;
     if(!locks.length&&!claims.length){
       $('panelLocks').innerHTML=peerFocus&&(state.locks.length||state.claims.length)?emptyFor('locks','They hold no locks or owned areas')
-        :emptyHtml('locks','No files are locked','Agents lock a file before editing it (for 5 minutes) and claim whole areas with <code>intandem_claim_ownership</code>.');
+        :emptyHtml('locks','No files are locked','Agents lock a file for 5 minutes before editing it, and claim whole areas with <code>intandem_claim_ownership</code>.','intandem_lock');
       return;
     }
     let h='';
@@ -482,8 +601,8 @@ export const CLIENT_SCRIPT = `(function(){
           const total=Math.max(1,l.expiresAt-l.lockedAt);
           const low=rem<60000;
           return '<tr><td><span class="path">'+esc(l.filePath)+'</span></td><td>'+who(l.lockedBy)+'</td>'+
-            '<td class="dim mono">'+(l.taskId?esc(l.taskId):'\\u2014')+'</td>'+
-            '<td style="white-space:nowrap">'+bar(rem/total,low?'var(--red)':'var(--green)')+' <span style="color:var('+(low?'--red':'--dim')+')">'+dur(rem)+'</span></td></tr>';
+            '<td class="dim num">'+(l.taskId?esc(l.taskId):'\\u2014')+'</td>'+
+            '<td class="num">'+bar(rem/total,low?'var(--red)':'var(--mint)')+' <span class="'+(low?'rv':'dim')+'" style="--c:var(--red)">'+dur(rem)+'</span></td></tr>';
         }).join(''))+'</div>';
     }
     if(claims.length){
@@ -491,7 +610,7 @@ export const CLIENT_SCRIPT = `(function(){
         table(['Pattern','Owner','Note','Since'],claims.map(c=>
           '<tr><td><span class="path">'+esc(c.pattern)+'</span></td><td>'+who(c.owner)+'</td>'+
           '<td class="dim wrap">'+(c.note?esc(c.note):'\\u2014')+'</td>'+
-          '<td class="dim" style="white-space:nowrap">'+ago(c.createdAt)+'</td></tr>').join(''))+'</div>';
+          '<td class="dim num">'+ago(c.createdAt)+'</td></tr>').join(''))+'</div>';
     }
     $('panelLocks').innerHTML=h;
   }
@@ -503,7 +622,7 @@ export const CLIENT_SCRIPT = `(function(){
     const findings=V().findings;
     if(!findings.length){
       $('panelFindings').innerHTML=peerFocus&&state.findings.length?emptyFor('findings','They have not reported any findings')
-        :emptyHtml('findings','No findings reported','Findings sent with <code>intandem_report</code> land here, most severe first.');
+        :emptyHtml('findings','No findings reported','Issues an agent reports land here, most severe first.','intandem_finding');
       return;
     }
     const sorted=[...findings].sort((a,b)=>(sevOrder[a.severity]??5)-(sevOrder[b.severity]??5));
@@ -515,7 +634,7 @@ export const CLIENT_SCRIPT = `(function(){
       const extra=!!(f.recommendation||(f.patterns&&f.patterns.length)||f.count!=null||f.category||f.taskId);
       const exp=extra&&expandedFindings[f.id];
       rows+='<tr class="fd-row'+(extra?' expandable':'')+(exp?' expanded':'')+'" data-fid="'+esc(f.id)+'">'+
-        '<td style="white-space:nowrap">'+(extra?'<span class="caret">'+ic('caret',13)+'</span>':'')+bdg(f.severity,sevColor[f.severity]||'var(--dim)')+'</td>'+
+        '<td style="white-space:nowrap">'+'<span class="caret">'+(extra?ic('caret',13):'')+'</span>'+bdg(f.severity,sevColor[f.severity]||'var(--dim)')+'</td>'+
         '<td class="dim">'+esc(f.service)+'</td><td class="wrap">'+esc(f.summary)+'</td><td>'+who(f.reportedBy)+'</td></tr>';
       if(exp){
         let d='';
@@ -545,7 +664,7 @@ export const CLIENT_SCRIPT = `(function(){
     const vars=V().vars;
     if(!vars.length){
       $('panelVars').innerHTML=peerFocus&&state.vars.length?emptyFor('vars','They have not set any variables')
-        :emptyHtml('vars','No shared variables','Values set with <code>intandem_set_var</code> are visible to every member.');
+        :emptyHtml('vars','No shared variables','A value set once is visible to every member\\u2019s agent.','intandem_set_var');
       return;
     }
     $('panelVars').innerHTML=table(['Key','Value','Set by'],vars.map(v=>
@@ -559,24 +678,25 @@ export const CLIENT_SCRIPT = `(function(){
     const messages=V().messages;
     if(!messages.length){
       $('panelMessages').innerHTML=peerFocus&&state.messages.length?emptyFor('messages','No messages to or from them')
-        :emptyHtml('messages','No messages yet','Questions, status updates and handoffs between members appear here.');
+        :record?emptyHtml('shield','Messages are not kept','They are end-to-end encrypted and the hub never stores the key.')
+        :emptyHtml('messages','No messages yet','Questions, status updates and handoffs between members appear here.','intandem_send');
       return;
     }
-    $('panelMessages').innerHTML='<div class="note">'+ic('locks',14)+'Messages are end-to-end encrypted. The hub relays them and cannot read them.</div>'+table(['From','Type','Message','When'],messages.slice().reverse().map(m=>{
+    $('panelMessages').innerHTML='<div class="note">'+ic('shield',14)+'Messages are end-to-end encrypted. The hub relays them and cannot read them.</div>'+table(['From','Type','Message','When'],messages.slice().reverse().map((m,i)=>{
       const from=who(m.from)+(m.to?' <span class="dim">\\u2192</span> '+who(m.to):'');
-      return '<tr><td style="white-space:nowrap">'+from+'</td><td>'+bdg(m.type,msgColor[m.type]||'var(--dim)',true)+'</td>'+
+      return '<tr data-m="'+i+'"><td style="white-space:nowrap">'+from+'</td><td>'+bdg(m.type,msgColor[m.type]||'var(--dim)',true)+'</td>'+
         '<td class="wrap" style="color:var(--dim)">'+esc(m.content.length>180?m.content.slice(0,180)+'\\u2026':m.content)+'</td>'+
-        '<td class="dim" style="white-space:nowrap" title="'+fmtTime(m.timestamp)+'">'+ago(m.timestamp)+'</td></tr>';
+        '<td class="dim num" title="'+fmtTime(m.timestamp)+'">'+ago(m.timestamp)+'</td></tr>';
     }).join(''));
   }
 
   // Render: Specs
-  const specColor={proposed:'var(--amber)',approved:'var(--green)',withdrawn:'var(--dim)'};
+  const specColor={proposed:'var(--amber)',approved:'var(--mint)',withdrawn:'var(--dim)'};
   function renderSpecs(){
     const specs=V().specs;
     if(!specs.length){
       $('panelSpecs').innerHTML=peerFocus&&state.specs.length?emptyFor('specs','They have not proposed or reviewed any specs')
-        :emptyHtml('specs','No specs proposed','Interface contracts proposed with <code>intandem_propose_spec</code> are reviewed here. A spec is approved once every other member approves it.');
+        :emptyHtml('specs','No specs proposed','Interface contracts are reviewed here. One is approved once every other member approves it.','intandem_propose_spec');
       return;
     }
     let rows='';
@@ -619,7 +739,7 @@ export const CLIENT_SCRIPT = `(function(){
   }
 
   // Side panel: one sheet shared by member, task, invite and shortcut views
-  const statusColor={open:'var(--dim)',blocked:'var(--red)',claimed:'var(--blue)',in_progress:'var(--amber)',done:'var(--green)'};
+  const statusColor={open:'var(--dim)',blocked:'var(--red)',claimed:'var(--blue)',in_progress:'var(--amber)',done:'var(--mint)'};
   function openDrawer(id,type){drawerFor={type:type||'member',id};renderDrawer()}
   function closeDrawer(){drawerFor=null;$('drawer').hidden=true;$('drawerOv').hidden=true}
   function sec(title,body){return '<div class="dr-sec"><h3>'+title+'</h3>'+body+'</div>'}
@@ -633,7 +753,7 @@ export const CLIENT_SCRIPT = `(function(){
       bdg(t.status.replace('_',' '),statusColor[t.status]||'var(--dim)',true)+'</button>';
   }
   function actLines(list){
-    return list.map(a=>'<div class="dr-item"><span>'+esc(a.action+(a.detail?' '+a.detail:''))+'</span><span class="dim">'+ago(a.timestamp)+'</span></div>').join('')||none('Nothing yet');
+    return list.map(a=>'<div class="dr-item"><span>'+esc(a.action.replace(/_/g,' ')+(a.detail?' '+a.detail:''))+'</span><span class="dim">'+ago(a.timestamp)+'</span></div>').join('')||none('Nothing yet');
   }
   function findLines(list){
     return list.map(f=>'<div class="dr-item">'+bdg(f.severity,sevColor[f.severity]||'var(--dim)')+'<span>'+esc(f.summary)+'</span></div>').join('');
@@ -756,7 +876,8 @@ export const CLIENT_SCRIPT = `(function(){
   // Connection
   function setConn(mode){
     const c=$('conn');
-    if(mode==='connected'){c.className='conn';$('connText').textContent='Live'}
+    if(mode==='ended'){c.className='conn ended';c.title='This workspace has ended and cannot be changed';$('connText').innerHTML='Ended<span class="lbl"> \\u00B7 read-only</span>'}
+    else if(mode==='connected'){c.className='conn';$('connText').textContent='Live'}
     else if(mode==='reconnecting'){c.className='conn warn';$('connText').textContent='Reconnecting'}
     else{c.className='conn err';$('connText').textContent='Offline'}
   }
@@ -764,6 +885,18 @@ export const CLIENT_SCRIPT = `(function(){
   function connect(){
     const token=new URLSearchParams(location.search).get('token');
     if(!token)return;
+    if(record){
+      fetch('/api/workspace?token='+encodeURIComponent(token)+'&id='+encodeURIComponent(recId))
+        .then(r=>{if(!r.ok)throw new Error('http');return r.json()})
+        .then(d=>{
+          // It is running after all: show it live
+          if(d.live&&d.url){location.replace(d.url);return}
+          state.endedAt=d.endedAt;state.createdAt=d.createdAt;
+          handleMessage(d);setConn('ended');
+        })
+        .catch(()=>setConn('lost'));
+      return;
+    }
     const proto=location.protocol==='https:'?'wss:':'ws:';
     ws=new WebSocket(proto+'//'+location.host);
 
@@ -789,6 +922,7 @@ export const CLIENT_SCRIPT = `(function(){
         state.locks=msg.locks;state.findings=msg.findings;state.vars=msg.vars;
         state.activity=msg.activity;state.messages=msg.messages;state.specs=msg.specs||[];
         state.claims=msg.claims||[];
+        if(!synced){synced=true;intro=true}
         msg.peers.forEach(p=>{if(p.tools||p.cwd)caps.set(p.username,{cwd:p.cwd,tools:p.tools})});
         $('wsName').textContent=msg.workspace.name;
         renderAll();
@@ -798,13 +932,13 @@ export const CLIENT_SCRIPT = `(function(){
         if(!state.peers.find(p=>p.username===msg.username))
           state.peers.push({username:msg.username,connectedAt:Date.now(),lastActiveAt:Date.now()});
         renderPeers();renderStats();
-        toast(msg.username+' joined','ok');
+        toast(msg.username+' joined','ok',{ic:'plus',body:state.peers.length+' online now',go:()=>openDrawer(msg.username)});
         break;
       }
       case 'peer_left':{
         state.peers=state.peers.filter(p=>p.username!==msg.username);
         renderPeers();renderStats();
-        toast(msg.username+' left','info');
+        toast(msg.username+' left','info',{ic:'minus',body:state.peers.length+' online now',go:()=>switchTab('activity')});
         break;
       }
       case 'capabilities':
@@ -812,8 +946,13 @@ export const CLIENT_SCRIPT = `(function(){
         renderOverview();
         break;
       case 'board_update':{
+        const was=state.tasks.find(t=>t.id===msg.task.id),st=msg.task.status;
         upsert(state.tasks,'id',msg.task);bump('tasks');
-        renderTasks();renderStats();break;
+        renderTasks();renderStats();flash('data-tid',msg.task.id);
+        if((st==='done'||st==='blocked')&&(!was||was.status!==st))
+          toast(st==='done'?'Task done':'Task blocked',st==='done'?'ok':'err',{body:msg.task.id+' '+msg.task.title,
+            go:()=>{switchTab('tasks');openDrawer(msg.task.id,'task')}});
+        break;
       }
       case 'board':state.tasks=msg.tasks;renderTasks();renderStats();break;
       case 'lock_update':
@@ -826,8 +965,10 @@ export const CLIENT_SCRIPT = `(function(){
         bump('locks');renderLocks();renderStats();
         toast('Area '+msg.event+': '+msg.claim.pattern.slice(0,40));break;
       case 'finding_broadcast':
-        state.findings.push(msg.finding);bump('findings');renderFindings();renderStats();
-        toast('New finding: '+msg.finding.summary.slice(0,40),'warn');break;
+        state.findings.push(msg.finding);bump('findings');renderFindings();renderStats();flash('data-fid',msg.finding.id);
+        toast('Finding reported \\u00B7 '+msg.finding.severity,msg.finding.severity==='critical'||msg.finding.severity==='high'?'err':'warn',
+          {ic:'findings',body:msg.finding.summary,go:()=>{switchTab('findings');flash('data-fid',msg.finding.id,true)}});
+        break;
       case 'spec_broadcast':{
         upsert(state.specs,'id',msg.spec);bump('specs');
         renderSpecs();renderStats();
@@ -847,8 +988,10 @@ export const CLIENT_SCRIPT = `(function(){
         if(msg.payload){
           state.messages.push(msg.payload);bump('messages');
           if(state.messages.length>100)state.messages=state.messages.slice(-50);
-          renderMessages();renderStats();
-          decryptPending();
+          renderMessages();renderStats();flash('data-m','0');
+          const pm=msg.payload;
+          // The toast waits for decryption so it never shows ciphertext
+          decryptPending().then(()=>toast('Message from '+pm.from,'msg',{body:pm.content,go:()=>{switchTab('messages');flash('data-m','0',true)}}));
         }
         break;
     }
@@ -917,12 +1060,9 @@ export const CLIENT_SCRIPT = `(function(){
     const q=searchIn.value.trim();
     closeSearch();
     switchTab(it.tab);
-    if(it.act){actFilter=q.toLowerCase();$('actFilterIn').value=q;renderActivity();return}
+    if(it.act){actFilter=q.toLowerCase();actCat='all';$('actFilterIn').value=q;renderActivity();return}
     if(it.ex)it.ex();
-    if(it.at)requestAnimationFrame(()=>{
-      const el=[...document.querySelectorAll('['+it.at[0]+']')].find(x=>x.getAttribute(it.at[0])===it.at[1]);
-      if(el){el.scrollIntoView({block:'center'});el.classList.remove('hit');void el.offsetWidth;el.classList.add('hit')}
-    });
+    if(it.at)flash(it.at[0],it.at[1],true);
   }
   searchIn.addEventListener('input',()=>renderSearch(searchIn.value));
   searchIn.addEventListener('keydown',e=>{
@@ -941,6 +1081,11 @@ export const CLIENT_SCRIPT = `(function(){
   // Dev hook: lets tests and previews inject messages without a live hub
   window.__tandem={handleMessage,setConn,switchTab,openSearch,toggleFocus,openDrawer,reportMd};
 
+  // Back to the master board. A record already carries the owner's token; a live page (which peers open too) only
+  // has a way back when the board left one in this tab.
+  let homeUrl=null;
+  try{homeUrl=record?'/home?token='+encodeURIComponent(wsToken||''):sessionStorage.getItem('intandem-home')}catch(e){}
+  if(homeUrl&&homeUrl.indexOf('/home?token=')===0){$('homeLink').href=homeUrl;$('homeLink').hidden=false}
   renderAll();
   if(TABS.some(t=>t.id===location.hash.slice(1)))switchTab(location.hash.slice(1));
   // Keeps "5m ago", lock countdowns and online times current

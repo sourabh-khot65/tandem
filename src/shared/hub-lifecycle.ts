@@ -19,6 +19,9 @@ export interface HubDaemonInfo {
   startedAt: number;
   maxPeers: number;
   dashboardUrl?: string;
+  /** Owner-only: unlocks the master board and past workspaces. Never given to peers. */
+  historyToken?: string;
+  homeUrl?: string;
 }
 
 function isProcessAlive(pid: number): boolean {

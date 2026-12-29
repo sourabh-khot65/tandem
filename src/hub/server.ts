@@ -3,6 +3,7 @@ import { createServer, type Server as HttpServer, type IncomingMessage, type Ser
 import { randomBytes } from 'node:crypto';
 import { TandemDB } from './db.js';
 import { getDashboardHtml } from './dashboard.js';
+import { handleHistoryRequest, SECURITY_HEADERS, type WorkspaceSummary } from './history.js';
 import { generateWorkspaceId, generateToken, createJoinCode } from '../shared/crypto.js';
 import { normalizePath, canonicalizePattern, findConflicts, findOwner } from '../shared/paths.js';
 import type {
@@ -93,6 +94,11 @@ export class TandemHub {
   private pingInterval: ReturnType<typeof setInterval> | null = null;
   private rateLimitInterval: ReturnType<typeof setInterval> | null = null;
   private lockCleanupInterval: ReturnType<typeof setInterval> | null = null;
+  /**
+   * Unlocks the master board and past workspaces. Every peer holds the workspace token, so that one must not:
+   * this one is new on each start, goes only into hub.json, and is never sent over a WebSocket.
+   */
+  readonly historyToken = randomBytes(32).toString('base64url');
 
   createWorkspace(name: string, maxPeers = 5): { workspaceId: string; token: string } {
     const workspaceId = generateWorkspaceId();
@@ -109,6 +115,7 @@ export class TandemHub {
       db: new TandemDB(workspaceId),
     };
 
+    workspace.db.rememberWorkspace(name);
     this.workspaces.set(workspaceId, workspace);
     return { workspaceId, token };
   }
@@ -141,6 +148,7 @@ export class TandemHub {
       knownSessions: new Set(),
       db: new TandemDB(workspaceId), // reuses existing DB file
     };
+    workspace.db.rememberWorkspace(name);
     this.workspaces.set(workspaceId, workspace);
   }
 
@@ -181,6 +189,7 @@ export class TandemHub {
   }
 
   private handleHttpRequest(req: IncomingMessage, res: ServerResponse): void {
+    if (handleHistoryRequest(req, res, { token: this.historyToken, live: () => this.liveSummary() })) return;
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
 
     if (req.method === 'GET' && url.pathname === '/dashboard') {
@@ -205,19 +214,41 @@ export class TandemHub {
         return;
       }
 
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
-        'X-Frame-Options': 'DENY',
-        'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer',
-        'Cache-Control': 'no-store',
-      });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
       res.end(getDashboardHtml(targetWorkspace.name));
       return;
     }
 
     res.writeHead(404, { 'Content-Type': 'text/plain' });
     res.end('Not found');
+  }
+
+  /** The running workspace as the master board lists it (one hub runs one workspace). */
+  private liveSummary(): WorkspaceSummary | null {
+    const w: Workspace | undefined = this.workspaces.values().next().value;
+    if (!w) return null;
+    try {
+      return {
+        id: w.id,
+        name: w.name,
+        live: true,
+        url: `/dashboard?token=${encodeURIComponent(w.token)}`,
+        online: w.peers.size,
+        lastActiveAt: Date.now(),
+        createdAt: Number(w.db.getMeta('created_at')) || undefined,
+        counts: {
+          tasks: w.db.taskCount(),
+          tasksDone: w.db.doneTaskCount(),
+          findings: w.db.findingCount(),
+          urgent: w.db.urgentFindingCount(),
+          specs: w.db.specCount(),
+          members: w.db.memberCount(),
+        },
+        people: Array.from(w.peers.keys()),
+      };
+    } catch {
+      return null; // DB may be closed during shutdown
+    }
   }
 
   private handleConnection(ws: WebSocket): void {

@@ -1,6 +1,15 @@
 import { CLIENT_SCRIPT } from './dashboard-client.js';
 import { STYLES } from './dashboard-styles.js';
 
+// One mark everywhere: assets/logo.svg, the favicon and the sidebar tile share this shape.
+const MARK =
+  "<rect x='.5' y='.5' width='31' height='31' rx='8' fill='#0b0d12' stroke='#232838'/><g fill='none' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'><path d='M9 13.5l5.5 5.5L9 24.5' stroke='#4fd1a5'/><path d='M17.5 7.5L23 13l-5.5 5.5' stroke='#7c8cff'/></g>";
+export const FAVICON =
+  "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>" +
+  MARK.replace(/#/g, '%23') +
+  '</svg>';
+export const LOGO = '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">' + MARK + '</svg>';
+
 export function getDashboardHtml(workspaceName: string): string {
   const escaped = workspaceName
     .replace(/&/g, '&amp;')
@@ -13,11 +22,12 @@ export function getDashboardHtml(workspaceName: string): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escaped} — InTandem</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect width='24' height='24' rx='6' fill='%230b0b0d'/><circle cx='9.5' cy='12' r='5' fill='none' stroke='%233ecf8e' stroke-width='2.4'/><circle cx='14.5' cy='12' r='5' fill='none' stroke='%235b9dff' stroke-width='2.4'/></svg>">
+<link rel="icon" href="${FAVICON}">
 <style>
 ${STYLES}</style>
 </head>
 <body>
+<svg class="defs" aria-hidden="true"><defs><linearGradient id="sig" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style="stop-color:var(--accent)"/><stop offset="1" style="stop-color:var(--mint)"/></linearGradient><linearGradient id="sigR" x1="1" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--accent)"/><stop offset="1" style="stop-color:var(--mint)"/></linearGradient></defs></svg>
 
 <div class="toast-area" id="toasts" role="status" aria-live="polite"></div>
 
@@ -34,8 +44,9 @@ ${STYLES}</style>
 
 <div class="app">
   <aside class="side">
+    <a class="back" id="homeLink" hidden>&#x2190; Workspaces</a>
     <div class="ws">
-      <span class="ws-logo"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="9.5" cy="12" r="5" fill="none" stroke="var(--green)" stroke-width="2.2"/><circle cx="14.5" cy="12" r="5" fill="none" stroke="var(--blue)" stroke-width="2.2"/></svg></span>
+      <span class="ws-logo">${LOGO}</span>
       <div class="ws-t"><div class="ws-name" id="wsName">${escaped}</div><div class="ws-sub">InTandem workspace</div></div>
     </div>
     <nav class="nav" id="nav" role="tablist" aria-label="Sections"></nav>
@@ -68,14 +79,16 @@ ${STYLES}</style>
       <section class="panel active" id="panelOverview" role="tabpanel"></section>
       <section class="panel" id="panelActivity" role="tabpanel">
         <div class="toolbar">
-          <label class="field"><span id="filterIc"></span><input id="actFilterIn" placeholder="Filter activity" spellcheck="false" aria-label="Filter activity"></label>
+          <div class="chips" id="actChips" role="group" aria-label="Filter activity by type"></div>
           <span class="flex1"></span>
-          <span class="dim" id="feedCt">0 events</span>
+          <span class="micro" id="feedCt">0 events</span>
+          <label class="field"><span id="filterIc"></span><input id="actFilterIn" placeholder="Filter activity" spellcheck="false" aria-label="Filter activity"></label>
         </div>
         <div id="activityFeed"></div>
       </section>
       <section class="panel" id="panelTasks" role="tabpanel">
-        <div class="kanban">
+        <div id="tasksEmpty" hidden></div>
+        <div class="kanban" id="kanban">
           <div class="k-col" id="colOpen"></div>
           <div class="k-col" id="colClaimed"></div>
           <div class="k-col" id="colProgress"></div>
