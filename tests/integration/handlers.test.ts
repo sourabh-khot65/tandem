@@ -623,7 +623,7 @@ describe('handleToolCall — connected state', () => {
     await handleToolCall('intandem_lock', { file: 'src/auth.ts' }, conn, state);
     await sleep(100);
     const result = await handleToolCall('intandem_unlock', { file: 'src/auth.ts' }, conn, state);
-    expect(getResultText(result)).toContain('Locked "src/auth.ts"');
+    expect(getResultText(result)).toContain('Unlocked "src/auth.ts"');
     await sleep(100);
     const list = await handleToolCall('intandem_locks', {}, conn, state);
     expect(getResultText(list)).toContain('No active file locks');

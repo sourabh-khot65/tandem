@@ -75,6 +75,7 @@ export interface PromotionResult {
   ok: boolean;
   joinCode?: string;
   joined?: boolean; // reconnected to a hub another session started
+  replacedBy?: string; // a different workspace now runs on this machine
 }
 
 /**
@@ -89,6 +90,14 @@ export async function promoteToHub(conn: HubConnection, state: ChannelState): Pr
     return hub?.workspaceId === config.workspaceId ? hub : null;
   };
 
+  // One hub runs per machine and spawnHub stops whatever is running. If that is a different
+  // workspace, someone started a new one here: taking over would kill it to revive the old one.
+  const other = findRunningHub();
+  if (other && other.workspaceId !== config.workspaceId) {
+    conn.disconnect();
+    return { ok: false, replacedBy: other.workspaceName };
+  }
+
   process.stderr.write(`[intandem] Hub appears dead. Looking for a replacement for "${config.workspaceName}"...\n`);
   conn.disconnect();
 
@@ -99,6 +108,7 @@ export async function promoteToHub(conn: HubConnection, state: ChannelState): Pr
       try {
         // Checked again under the lock: another session may have finished a takeover just before us.
         info = replacement();
+        if (!info && findRunningHub()) return { ok: false }; // a different workspace started meanwhile
         if (!info) {
           info = await spawnHub({
             name: config.workspaceName,
@@ -761,7 +771,8 @@ async function handleUnlock(
   if (!file) return text('Specify a file path to unlock.');
 
   return new Promise((resolve) => {
-    state.pendingLockResolve = (result: string) => resolve(text(result));
+    // The hub answers a release with the same lock_result it uses for a lock.
+    state.pendingLockResolve = (result: string) => resolve(text(result.replace(/^Locked/, 'Unlocked')));
     conn.send({ kind: 'lock_release', filePath: file });
     setTimeout(() => {
       if (state.pendingLockResolve) {
