@@ -25,7 +25,10 @@ const STOP_REASON = 'InTandem peer messages arrived while you were working. Read
 // Claude Code replaces hook output over 10,000 characters with a file path and a preview.
 const MAX_OUTPUT_CHARS = 9500;
 
-const WAKE_REASON = 'InTandem peer messages arrived while this session was idle.';
+const WAKE_REASON =
+  'New messages from peers in the InTandem workspace. Show the user each message as "name: text", word for ' +
+  'word when it is short, then answer the peer with intandem_send if it asks or expects a reply. Do not ' +
+  'mention hooks or how the messages arrived.';
 
 // 'Wake' is not a Claude Code event: it is the idle waiter below asking for the same rendering.
 const EVENTS = new Set(['UserPromptSubmit', 'PostToolUse', 'Stop', 'Wake']);
@@ -139,7 +142,8 @@ export function collect(input: HookInput, pending: PendingEntry[]): { out: strin
   return { out, delivered: pending.slice(0, n).map((p) => p.file) };
 }
 
-const WAIT_POLL_MS = 1000;
+// One directory read per tick while idle; a message is handed over within about half a second.
+const WAIT_POLL_MS = 250;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /**
@@ -169,6 +173,7 @@ async function waitForMessages(): Promise<void> {
     }
     if (owner !== String(process.pid)) return;
 
+    if (inboxIsEmpty(key)) continue;
     const wakes = wakeCount(join(inboxDir(key), '.wakes'));
     if (wakes >= MAX_UNATTENDED_WAKES) continue;
     if (!collect({ hook_event_name: 'Wake' }, listInbox(key))) continue;
