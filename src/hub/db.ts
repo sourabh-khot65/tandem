@@ -39,6 +39,7 @@ interface MessageRow {
   to_user: string | null;
   content: string;
   timestamp: number;
+  encrypted: number | null;
 }
 
 interface SpecRow {
@@ -228,6 +229,9 @@ export class TandemDB {
         value TEXT NOT NULL
       );
     `);
+    // Files made before this column existed keep NULL, which is replayed as encrypted (fails closed).
+    const cols = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'encrypted')) this.db.exec('ALTER TABLE messages ADD COLUMN encrypted INTEGER');
   }
 
   // ── Workspace metadata (name, created_at), read by the master board ──
@@ -379,13 +383,20 @@ export class TandemDB {
     return (this.db.prepare('SELECT COUNT(*) as count FROM vars').get() as { count: number }).count;
   }
 
-  logMessage(msg: { type: string; from: string; to?: string; content: string; timestamp: number }): void {
+  logMessage(msg: {
+    type: string;
+    from: string;
+    to?: string;
+    content: string;
+    timestamp: number;
+    encrypted?: boolean;
+  }): void {
     this.db
       .prepare(
-        `INSERT INTO messages (type, from_user, to_user, content, timestamp)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO messages (type, from_user, to_user, content, timestamp, encrypted)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       )
-      .run(msg.type, msg.from, msg.to ?? null, msg.content, msg.timestamp);
+      .run(msg.type, msg.from, msg.to ?? null, msg.content, msg.timestamp, msg.encrypted ? 1 : 0);
 
     this.db
       .prepare(
@@ -398,7 +409,7 @@ export class TandemDB {
 
   getRecentMessages(
     limit = 20,
-  ): Array<{ type: string; from: string; to?: string; content: string; timestamp: number }> {
+  ): Array<{ type: string; from: string; to?: string; content: string; timestamp: number; encrypted: boolean }> {
     const rows = this.db.prepare('SELECT * FROM messages ORDER BY id DESC LIMIT ?').all(limit) as MessageRow[];
     return rows.reverse().map((row) => ({
       type: row.type,
@@ -406,6 +417,7 @@ export class TandemDB {
       to: row.to_user ?? undefined,
       content: row.content,
       timestamp: row.timestamp,
+      encrypted: row.encrypted !== 0,
     }));
   }
 
