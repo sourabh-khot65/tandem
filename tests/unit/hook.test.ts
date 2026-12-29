@@ -88,3 +88,45 @@ describe('collect', () => {
     expect(context(result.out)).toContain('[cut]');
   });
 });
+
+describe('idle wake', () => {
+  const pending = (entry: InboxEntry) => [{ file: '/x/1.json', entry }];
+
+  it('wakes for a peer message, as plain text with the message quoted', () => {
+    const result = collect(
+      { hook_event_name: 'Wake' },
+      pending({ ts: 1, content: 'hi <b>', meta: { peer: 'Bob', type: 'chat' } }),
+    );
+    expect(result?.delivered).toEqual(['/x/1.json']);
+    expect(result?.out).toContain('[chat from Bob]\n> hi &lt;b&gt;');
+    expect(() => JSON.parse(result!.out)).toThrow();
+  });
+
+  it('does not wake for a routine notice', () => {
+    const notice = { ts: 1, content: 'Bob joined', meta: { peer: 'Bob', type: 'status', event: 'joined' } };
+    expect(collect({ hook_event_name: 'Wake' }, pending(notice))).toBeNull();
+  });
+});
+
+describe('what is worth a turn', () => {
+  const stop = (meta: InboxEntry['meta']) =>
+    collect({ hook_event_name: 'Wake' }, [{ file: '/x/1.json', entry: { ts: 1, content: 'x', meta } }]);
+
+  it('a status broadcast waits for the next prompt', () => {
+    expect(stop({ peer: 'Bob', type: 'status' })).toBeNull();
+  });
+
+  it('a status sent to this session, and any other broadcast, wakes it', () => {
+    expect(stop({ peer: 'Bob', type: 'status', to: 'Me' })).not.toBeNull();
+    expect(stop({ peer: 'Bob', type: 'question' })).not.toBeNull();
+  });
+});
+
+describe('tool calls the model never sees', () => {
+  it('a plugin-made tool call does not consume pending messages', () => {
+    const pending = [{ file: '/x/1.json', entry: { ts: 1, content: 'hi', meta: { peer: 'Bob', type: 'chat' } } }];
+    const call = { hook_event_name: 'PostToolUse', prompt_id: 'p1' };
+    expect(collect({ ...call, tool_use_id: 'toolu_plugin_1f71' }, pending)).toBeNull();
+    expect(collect({ ...call, tool_use_id: 'toolu_01AbC' }, pending)?.delivered).toEqual(['/x/1.json']);
+  });
+});

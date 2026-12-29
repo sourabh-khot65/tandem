@@ -30,7 +30,7 @@ function inboxRoot(): string {
   return join(process.env.INTANDEM_CONFIG_DIR || join(homedir(), '.tandem'), 'inbox');
 }
 
-function inboxDir(key: string): string {
+export function inboxDir(key: string): string {
   return join(inboxRoot(), key);
 }
 
