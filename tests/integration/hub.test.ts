@@ -361,6 +361,28 @@ describe('peer lifecycle', () => {
     w1.close();
     w2.close();
   });
+  it('replays recent messages with their encrypted flag, and only to their recipients', async () => {
+    const { ws: w1 } = await connectAndAuth(th.url, th.token, 'Alice');
+    const base = { from: 'Alice', timestamp: Date.now(), encrypted: true };
+    sendMsg(w1, { kind: 'message', payload: { ...base, type: 'chat', content: 'cipher-all', msgId: 'r1' } });
+    sendMsg(w1, {
+      kind: 'message',
+      payload: { ...base, type: 'chat', to: 'Carol', content: 'cipher-carol', msgId: 'r2' },
+    });
+    await sleep(200);
+
+    const got: HubMessage[] = [];
+    const w2 = new WebSocket(th.url);
+    w2.on('message', (data) => got.push(JSON.parse(data.toString()) as HubMessage));
+    w2.on('open', () => sendMsg(w2, { kind: 'auth', token: th.token, username: 'Bob', sessionId: 'sess-bob-replay' }));
+    await sleep(500);
+
+    const replayed = got.flatMap((m) => (m.kind === 'message' ? [m.payload] : []));
+    expect(replayed.map((p) => p.content)).toEqual(['cipher-all']);
+    expect(replayed[0].encrypted).toBe(true);
+    w1.close();
+    w2.close();
+  });
 });
 
 // ─── Invite Codes ────────────────────────────────────────────────────

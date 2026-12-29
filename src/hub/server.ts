@@ -592,6 +592,8 @@ export class TandemHub {
       const recentMessages = targetWorkspace.db.getRecentMessages(10);
       for (const recentMsg of recentMessages) {
         if (!VALID_MESSAGE_TYPES.includes(recentMsg.type as MessageType)) continue;
+        // A message sent to one peer is not replayed to anyone else.
+        if (recentMsg.to && recentMsg.to !== username && recentMsg.from !== username) continue;
         this.send(ws, {
           kind: 'message',
           payload: {
@@ -600,6 +602,8 @@ export class TandemHub {
             to: recentMsg.to,
             content: recentMsg.content,
             timestamp: recentMsg.timestamp,
+            // Without this the joiner's client shows the stored ciphertext as the message text.
+            encrypted: recentMsg.encrypted,
           },
         });
       }
@@ -644,6 +648,7 @@ export class TandemHub {
         to: payload.to,
         content: payload.content,
         timestamp: payload.timestamp,
+        encrypted: payload.encrypted,
       });
     } catch {
       // DB closed during shutdown
