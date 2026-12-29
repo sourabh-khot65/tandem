@@ -61,6 +61,7 @@ interface HookInput {
   hook_event_name?: unknown;
   agent_id?: unknown;
   stop_hook_active?: unknown;
+  prompt_id?: unknown;
 }
 
 /** What to print for this hook run and which inbox files that delivers; null when the run stays silent. */
@@ -68,6 +69,9 @@ export function collect(input: HookInput, pending: PendingEntry[]): { out: strin
   if (typeof input.hook_event_name !== 'string' || !EVENTS.has(input.hook_event_name)) return null;
   // A subagent's hooks fire too; the messages belong to the main conversation.
   if (input.agent_id || pending.length === 0) return null;
+  // A plugin or the harness can call a tool outside any turn (no prompt_id). Context attached to
+  // that result never reaches Claude, so delivering there would delete the message unread.
+  if (input.hook_event_name === 'PostToolUse' && !input.prompt_id) return null;
   if (input.hook_event_name === 'Stop') {
     // One continuation per turn: two agents answering each other must not keep each other running forever.
     if (input.stop_hook_active) return null;

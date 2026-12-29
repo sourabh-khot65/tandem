@@ -45,15 +45,21 @@ describe('hookOutput', () => {
 
 describe('collect', () => {
   it('delivers everything pending and reports which files that was', () => {
-    const result = collect({ hook_event_name: 'PostToolUse' }, pending(finding, notice))!;
+    const result = collect({ hook_event_name: 'PostToolUse', prompt_id: 'p1' }, pending(finding, notice))!;
     expect(result.delivered).toEqual(['/inbox/0.json', '/inbox/1.json']);
     expect(context(result.out)).toContain('> ann joined');
   });
 
   it('stays silent for subagents, unknown events and an empty inbox', () => {
-    expect(collect({ hook_event_name: 'PostToolUse', agent_id: 'a1' }, pending(finding))).toBeNull();
+    expect(collect({ hook_event_name: 'PostToolUse', prompt_id: 'p1', agent_id: 'a1' }, pending(finding))).toBeNull();
     expect(collect({ hook_event_name: 'SessionEnd' }, pending(finding))).toBeNull();
     expect(collect({ hook_event_name: 'Stop' }, [])).toBeNull();
+  });
+
+  it('leaves messages queued on a tool call made outside any turn', () => {
+    // e.g. a plugin calling its own MCP tool at startup: the result is never shown to Claude.
+    expect(collect({ hook_event_name: 'PostToolUse' }, pending(finding))).toBeNull();
+    expect(collect({ hook_event_name: 'PostToolUse', prompt_id: 'p1' }, pending(finding))).not.toBeNull();
   });
 
   it('Stop continues the turn once, and only for a real peer message', () => {
@@ -67,7 +73,7 @@ describe('collect', () => {
 
   it('keeps the printed output under the hook limit and leaves the rest queued, in order', () => {
     const many = Array.from({ length: 400 }, (_, i) => ({ ...notice, content: `task ${i} updated` }));
-    const result = collect({ hook_event_name: 'PostToolUse' }, pending(...many))!;
+    const result = collect({ hook_event_name: 'PostToolUse', prompt_id: 'p1' }, pending(...many))!;
     expect(result.out.length).toBeLessThanOrEqual(9500);
     expect(result.delivered.length).toBeGreaterThan(10);
     expect(result.delivered.length).toBeLessThan(400);
