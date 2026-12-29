@@ -442,7 +442,7 @@ export const CLIENT_SCRIPT = `(function(){
     let h='<div class="hero"><div class="hero-t"><div class="eyebrow micro">Workspace'+(wid?' \\u00B7 '+esc(wid):'')+'</div>'+
       '<h2>'+esc((state.workspace&&state.workspace.name)||$('wsName').textContent)+'</h2>'+
       '<p><span>'+ic('clock',14)+(record?'Ended '+ago(state.endedAt)+(state.endedAt>startedAt()?', ran for '+dur(state.endedAt-startedAt()):''):'Running for '+dur(Date.now()-startedAt()))+'</span>'+
-      '<span>'+ic('shield',14)+'End-to-end encrypted</span></p></div><span class="flex1"></span>'+sparkline()+'</div>';
+      '<span>'+ic('shield',14)+'Messages encrypted</span></p></div><span class="flex1"></span>'+sparkline()+'</div>';
     if(code&&state.peers.length<2){
       const phrase=invitePhrase();
       h+='<div class="card banner"><div class="banner-ic">'+ic('users',18)+'</div>'+
@@ -678,11 +678,11 @@ export const CLIENT_SCRIPT = `(function(){
     const messages=V().messages;
     if(!messages.length){
       $('panelMessages').innerHTML=peerFocus&&state.messages.length?emptyFor('messages','No messages to or from them')
-        :record?emptyHtml('shield','Messages are not kept','They are end-to-end encrypted and the hub never stores the key.')
+        :record?emptyHtml('shield','Messages are not kept','They are stored as ciphertext, and this record has no key to read them.')
         :emptyHtml('messages','No messages yet','Questions, status updates and handoffs between members appear here.','intandem_send');
       return;
     }
-    $('panelMessages').innerHTML='<div class="note">'+ic('shield',14)+'Messages are end-to-end encrypted. The hub relays them and cannot read them.</div>'+table(['From','Type','Message','When'],messages.slice().reverse().map((m,i)=>{
+    $('panelMessages').innerHTML='<div class="note">'+ic('shield',14)+'Messages are encrypted. The hub relays and stores them as ciphertext.</div>'+table(['From','Type','Message','When'],messages.slice().reverse().map((m,i)=>{
       const from=who(m.from)+(m.to?' <span class="dim">\\u2192</span> '+who(m.to):'');
       return '<tr data-m="'+i+'"><td style="white-space:nowrap">'+from+'</td><td>'+bdg(m.type,msgColor[m.type]||'var(--dim)',true)+'</td>'+
         '<td class="wrap" style="color:var(--dim)">'+esc(m.content.length>180?m.content.slice(0,180)+'\\u2026':m.content)+'</td>'+

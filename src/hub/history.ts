@@ -160,7 +160,7 @@ export function listWorkspaces(opts: HistoryOptions = {}): { workspaces: Workspa
 
 /**
  * An ended workspace in the shape of a dashboard_sync message, so the dashboard renders it unchanged.
- * Message bodies are end-to-end encrypted and the key is never stored, so messages are left out.
+ * Message bodies are stored as ciphertext and the key is never stored, so messages are left out.
  */
 export function readWorkspace(id: string, opts: HistoryOptions = {}): WorkspaceRecord | null {
   if (!isWorkspaceId(id)) return null;
