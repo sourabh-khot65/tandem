@@ -315,7 +315,7 @@ async function handleCreate(
     ``,
     `They just tell their Claude: "Join intandem workspace: ${shortInvite}"`,
     ``,
-    `Messages are end-to-end encrypted.`,
+    `Messages are encrypted.`,
     `Hub runs as a background daemon — survives session restarts.`,
     `Waiting for peers... (0/${maxPeers} slots)`,
   ];
