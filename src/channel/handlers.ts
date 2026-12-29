@@ -9,7 +9,14 @@ import {
   clearWorkspaceConfig,
   findLocalHubConfig,
 } from '../shared/config.js';
-import { findRunningHub, spawnHub, stopHub } from '../shared/hub-lifecycle.js';
+import {
+  acquireTakeoverLock,
+  findRunningHub,
+  releaseTakeoverLock,
+  spawnHub,
+  stopHub,
+  type HubDaemonInfo,
+} from '../shared/hub-lifecycle.js';
 import { resolveShortCode } from '../shared/invite.js';
 import type {
   PeerMessage,
@@ -67,6 +74,7 @@ export interface ChannelState {
 export interface PromotionResult {
   ok: boolean;
   joinCode?: string;
+  joined?: boolean; // reconnected to a hub another session started
 }
 
 /**
@@ -74,18 +82,47 @@ export interface PromotionResult {
  * Spawns a daemon in adopt mode to reuse the existing workspace DB.
  */
 export async function promoteToHub(conn: HubConnection, state: ChannelState): Promise<PromotionResult> {
-  const config = loadWorkspaceConfig();
+  const config = loadWorkspaceConfig({ anyFolder: true });
   if (!config) return { ok: false };
+  const replacement = (): HubDaemonInfo | null => {
+    const hub = findRunningHub();
+    return hub?.workspaceId === config.workspaceId ? hub : null;
+  };
 
-  process.stderr.write(`[intandem] Hub appears dead. Spawning daemon for "${config.workspaceName}"...\n`);
+  process.stderr.write(`[intandem] Hub appears dead. Looking for a replacement for "${config.workspaceName}"...\n`);
   conn.disconnect();
 
   try {
-    const info = await spawnHub({
-      name: config.workspaceName,
-      maxPeers: config.maxPeers ?? 5,
-      adopt: { workspaceId: config.workspaceId, token: config.token },
-    });
+    let info = replacement();
+    let spawned = false;
+    if (!info && acquireTakeoverLock()) {
+      try {
+        // Checked again under the lock: another session may have finished a takeover just before us.
+        info = replacement();
+        if (!info) {
+          info = await spawnHub({
+            name: config.workspaceName,
+            maxPeers: config.maxPeers ?? 5,
+            adopt: { workspaceId: config.workspaceId, token: config.token },
+          });
+          spawned = true;
+        }
+      } finally {
+        releaseTakeoverLock();
+      }
+    }
+    // Another session holds the lock: wait for the hub it is starting.
+    for (let waited = 0; !info && waited < 35_000; waited += 500) {
+      await new Promise<void>((r) => setTimeout(r, 500));
+      info = replacement();
+    }
+    if (!info) return { ok: false };
+
+    if (!spawned) {
+      const ok = await conn.connect(info.localUrl, info.token, state.myUsername);
+      if (ok) process.stderr.write(`[intandem] Reconnected to the replacement hub for "${config.workspaceName}"\n`);
+      return { ok, joined: ok };
+    }
     state.hubDaemonPid = info.pid;
 
     saveWorkspaceConfig({
@@ -1064,7 +1101,7 @@ async function handleRejoin(conn: HubConnection, state: ChannelState): Promise<T
   conn.intentionalLeave = false;
 
   const daemonInfo = findRunningHub();
-  let config = loadWorkspaceConfig();
+  let config = loadWorkspaceConfig({ anyFolder: true });
   if (!config && daemonInfo) {
     config = {
       hubUrl: daemonInfo.localUrl,

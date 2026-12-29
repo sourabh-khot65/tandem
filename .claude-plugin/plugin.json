@@ -12,5 +12,5 @@
   "keywords": ["collaboration", "pair-programming", "mcp", "workspace", "real-time", "channels"],
   "skills": "./plugin/skills/",
   "hooks": "./plugin/hooks/hooks.json",
-  "mcpServers": "./plugin/.mcp.json"
+  "mcpServers": "./plugin/mcp.json"
 }

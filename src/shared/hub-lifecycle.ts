@@ -1,10 +1,20 @@
 import { spawn } from 'node:child_process';
-import { readFileSync, existsSync, unlinkSync, mkdirSync, openSync, closeSync, chmodSync } from 'node:fs';
+import {
+  readFileSync,
+  existsSync,
+  unlinkSync,
+  mkdirSync,
+  openSync,
+  closeSync,
+  chmodSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
-const CONFIG_DIR = join(homedir(), '.tandem');
+const CONFIG_DIR = process.env.INTANDEM_CONFIG_DIR || join(homedir(), '.tandem');
 export const HUB_FILE = join(CONFIG_DIR, 'hub.json');
 
 export interface HubDaemonInfo {
@@ -45,6 +55,42 @@ export function findRunningHub(): HubDaemonInfo | null {
     return data;
   } catch {
     return null;
+  }
+}
+
+const TAKEOVER_LOCK = join(CONFIG_DIR, 'takeover.lock');
+const TAKEOVER_LOCK_STALE_MS = 45_000; // longer than spawnHub's 30s start-up wait
+
+/**
+ * Only one session may replace a dead hub. spawnHub stops whatever hub is running, so sessions
+ * that all noticed the loss together would otherwise keep killing each other's replacement.
+ */
+export function acquireTakeoverLock(): boolean {
+  mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  try {
+    writeFileSync(TAKEOVER_LOCK, String(process.pid), { flag: 'wx', mode: 0o600 });
+    return true;
+  } catch {
+    try {
+      if (Date.now() - statSync(TAKEOVER_LOCK).mtimeMs < TAKEOVER_LOCK_STALE_MS) return false;
+      unlinkSync(TAKEOVER_LOCK); // its holder died mid-takeover
+    } catch {
+      /* released between the two calls */
+    }
+    try {
+      writeFileSync(TAKEOVER_LOCK, String(process.pid), { flag: 'wx', mode: 0o600 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export function releaseTakeoverLock(): void {
+  try {
+    unlinkSync(TAKEOVER_LOCK);
+  } catch {
+    /* already gone */
   }
 }
 

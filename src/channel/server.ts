@@ -603,7 +603,12 @@ export async function startChannelServer(): Promise<void> {
   conn.onReconnectFailed = () => {
     if (state.hubDaemonPid) return; // we spawned the daemon, don't self-promote
     promoteToHub(conn, state).then((result) => {
-      if (result.ok) {
+      if (result.joined) {
+        deliver({
+          content: `The hub for "${state.workspaceName}" went away and another session replaced it. Reconnected.`,
+          meta: { type: 'status', event: 'hub_replaced' },
+        });
+      } else if (result.ok) {
         const lines = [
           `Hub owner disconnected. This session is now the hub for "${state.workspaceName}".`,
           `Local peers will auto-reconnect.`,
@@ -647,9 +652,11 @@ export async function startChannelServer(): Promise<void> {
   await mcp.connect(new StdioServerTransport());
 
   // --- Auto-reconnect if we have a saved config or running daemon ---
-  const daemonInfo = findRunningHub();
-  const startupConfig = savedConfig ?? findLocalHubConfig();
-  if (daemonInfo || startupConfig) {
+  // Only for a workspace saved from this folder. A hub running for some other project is not ours to join.
+  const startupConfig = savedConfig;
+  const runningHub = startupConfig ? findRunningHub() : null;
+  const daemonInfo = runningHub?.workspaceId === startupConfig?.workspaceId ? runningHub : null;
+  if (startupConfig) {
     process.stderr.write(
       `[intandem] Found ${daemonInfo ? 'running hub daemon' : 'saved workspace config'}, reconnecting...\n`,
     );
@@ -665,7 +672,11 @@ export async function startChannelServer(): Promise<void> {
     }
     if (!daemonInfo && !startupConfig?.localUrl) {
       const creatorConfig = findLocalHubConfig();
-      if (creatorConfig?.localUrl && !urlsToTry.includes(creatorConfig.localUrl)) {
+      if (
+        creatorConfig?.workspaceId === startupConfig.workspaceId &&
+        creatorConfig.localUrl &&
+        !urlsToTry.includes(creatorConfig.localUrl)
+      ) {
         urlsToTry.unshift(creatorConfig.localUrl);
       }
     }

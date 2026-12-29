@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import type { WorkspaceConfig } from './types.js';
 
-const CONFIG_DIR = join(homedir(), '.tandem');
+const CONFIG_DIR = process.env.INTANDEM_CONFIG_DIR || join(homedir(), '.tandem');
 const SESSIONS_DIR = join(CONFIG_DIR, 'sessions');
 const USERNAME_FILE = join(CONFIG_DIR, 'username');
 
@@ -24,11 +24,25 @@ function sessionFile(pid?: number): string {
 export function saveWorkspaceConfig(config: WorkspaceConfig): void {
   ensureConfigDir();
   // H3 fix: restrict file permissions — token-containing files must not be world-readable
-  writeFileSync(sessionFile(), JSON.stringify(config, null, 2), { mode: 0o600 });
-  writeFileSync(join(CONFIG_DIR, 'config.json'), JSON.stringify(config, null, 2), { mode: 0o600 });
+  const stamped = JSON.stringify({ ...config, cwd: process.cwd() }, null, 2);
+  writeFileSync(sessionFile(), stamped, { mode: 0o600 });
+  writeFileSync(join(CONFIG_DIR, 'config.json'), stamped, { mode: 0o600 });
 }
 
-export function loadWorkspaceConfig(): WorkspaceConfig | null {
+function readGlobalConfig(): WorkspaceConfig | null {
+  try {
+    return JSON.parse(readFileSync(join(CONFIG_DIR, 'config.json'), 'utf-8'));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The workspace this session belongs to. The plugin loads in every Claude Code session on the
+ * machine, so the shared config only applies in the folder it was saved from; otherwise every
+ * open session would join. `anyFolder` is for an explicit request such as rejoin.
+ */
+export function loadWorkspaceConfig(opts: { anyFolder?: boolean } = {}): WorkspaceConfig | null {
   // Try our own session file first
   try {
     const data = readFileSync(sessionFile(), 'utf-8');
@@ -36,12 +50,8 @@ export function loadWorkspaceConfig(): WorkspaceConfig | null {
   } catch {
     // Fall back to global config
   }
-  try {
-    const data = readFileSync(join(CONFIG_DIR, 'config.json'), 'utf-8');
-    return JSON.parse(data);
-  } catch {
-    return null;
-  }
+  const global = readGlobalConfig();
+  return global && (opts.anyFolder || global.cwd === process.cwd()) ? global : null;
 }
 
 export function clearWorkspaceConfig(): void {
@@ -50,6 +60,8 @@ export function clearWorkspaceConfig(): void {
   } catch {
     /* already gone */
   }
+  // Another folder's workspace is not ours to forget: any session's exit hook lands here.
+  if (readGlobalConfig()?.cwd !== process.cwd()) return;
   try {
     unlinkSync(join(CONFIG_DIR, 'config.json'));
   } catch {

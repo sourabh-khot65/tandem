@@ -12,6 +12,7 @@ import { clearInbox, inboxKey, pruneInboxes } from './shared/inbox.js';
 import { findRunningHub, spawnHub, stopHub } from './shared/hub-lifecycle.js';
 import { parseInvite, createShortInvite } from './shared/crypto.js';
 import { resolveShortCode, validateConnection } from './shared/invite.js';
+import { ensurePlugin } from './shared/plugin-install.js';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -55,6 +56,29 @@ function ensureMcpJson(): void {
   }
 }
 
+// Default setup: install the Claude Code plugin once, for every project. The per-project
+// .mcp.json is only the fallback, and it gives Claude the tools but not the message hooks.
+function ensureClaudeSetup(): void {
+  const result = ensurePlugin();
+  if (result === 'installed') console.log('  InTandem plugin installed in Claude Code');
+  if (result !== 'unavailable') return;
+  ensureMcpJson();
+  console.log('  Could not install the Claude Code plugin, so peer messages will not be delivered.');
+  console.log('  Fix: npm install -g intandem && intandem install');
+}
+
+function cmdInstall(): void {
+  const result = ensurePlugin();
+  if (result === 'unavailable') {
+    console.error('  Could not install the plugin. Check that `claude` is on your PATH and that');
+    console.error('  intandem is installed with `npm install -g intandem` (not run through npx).');
+    process.exit(1);
+  }
+  console.log(
+    result === 'installed' ? '  InTandem plugin installed in Claude Code.' : '  InTandem plugin is already installed.',
+  );
+}
+
 function printClaude(): void {
   console.log();
   console.log('  Start Claude Code (the InTandem plugin hooks deliver peer messages):');
@@ -65,7 +89,7 @@ function printClaude(): void {
 
 async function cmdStart(): Promise<void> {
   const username = getOrCreateUsername();
-  ensureMcpJson();
+  ensureClaudeSetup();
 
   // Idempotent: if hub already running, just print info
   const existing = findRunningHub();
@@ -125,7 +149,7 @@ async function cmdJoin(): Promise<void> {
   }
 
   const username = getOrCreateUsername();
-  ensureMcpJson();
+  ensureClaudeSetup();
 
   const invite = parseInvite(code);
   if (!invite) {
@@ -319,6 +343,7 @@ function printHelp(): void {
   console.log();
   console.log('  Other:');
   console.log();
+  console.log('    intandem install                Set up the Claude Code plugin (start and join do this)');
   console.log('    intandem whoami                 Show your username');
   console.log('    intandem rename <name>          Change your username');
   console.log();
@@ -331,6 +356,9 @@ async function main(): Promise<void> {
       break;
     case 'join':
       await cmdJoin();
+      break;
+    case 'install':
+      cmdInstall();
       break;
     case 'whoami':
       cmdWhoami();
