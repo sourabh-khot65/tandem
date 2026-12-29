@@ -136,6 +136,8 @@ export async function startHubDaemon(opts: DaemonArgs): Promise<void> {
     startedAt: Date.now(),
     maxPeers: opts.maxPeers,
     dashboardUrl,
+    historyToken: hub.historyToken,
+    homeUrl: `http://127.0.0.1:${port}/home?token=${hub.historyToken}`,
   };
 
   writeHubFile(info);
