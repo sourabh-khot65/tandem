@@ -1,5 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import WebSocket from 'ws';
+import { request } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { renameSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { TandemDB } from '../../src/hub/db.js';
 import { generateInviteCode } from '../../src/shared/crypto.js';
 import type { HubMessage } from '../../src/shared/types.js';
 import { type TestHub, createTestHub, connectAndAuth, sendMsg, waitFor, collect, sleep } from '../helpers.js';
@@ -901,6 +907,22 @@ describe('dashboard', () => {
         expect(sync.locks).toEqual([]);
       }
       ws.close();
+    });
+
+    it('includes announced tools for a dashboard that connects later', async () => {
+      const { ws: bob } = await connectAndAuth(th.url, th.token, 'Bob', 'sess-bob');
+      sendMsg(bob, { kind: 'capabilities', username: 'Bob', cwd: '/projects/app', tools: ['grafana'] });
+      await collect(bob, 200);
+
+      const ws = new WebSocket(th.url);
+      await new Promise<void>((r) => ws.on('open', r));
+      sendMsg(ws, { kind: 'auth', token: th.token, username: '__dashboard__', sessionId: '__dashboard__' });
+      const sync = await waitFor(ws, (m) => m.kind === 'dashboard_sync');
+      if (sync.kind === 'dashboard_sync') {
+        expect(sync.peers[0]).toMatchObject({ username: 'Bob', cwd: '/projects/app', tools: ['grafana'] });
+      }
+      ws.close();
+      bob.close();
     });
 
     it('does not appear in peer list', async () => {
@@ -1947,5 +1969,162 @@ describe('ownership registry', () => {
 
     dash.close();
     alice.close();
+  });
+});
+
+// ─── Master board (workspace history) ────────────────────────────────
+
+describe('master board', () => {
+  const base = () => `http://127.0.0.1:${th.port}`;
+  const hist = () => encodeURIComponent(th.hub.historyToken);
+
+  it('refuses the workspace list without the history token', async () => {
+    expect((await fetch(`${base()}/api/workspaces`)).status).toBe(401);
+    expect((await fetch(`${base()}/api/workspaces?token=wrong`)).status).toBe(401);
+    expect((await fetch(`${base()}/home`)).status).toBe(401);
+    expect((await fetch(`${base()}/`)).status).toBe(401);
+  });
+
+  it('does not accept the workspace token, which every peer holds', async () => {
+    const t = encodeURIComponent(th.token);
+    expect(th.token).not.toBe(th.hub.historyToken);
+    expect((await fetch(`${base()}/api/workspaces?token=${t}`)).status).toBe(401);
+    expect((await fetch(`${base()}/home?token=${t}`)).status).toBe(401);
+    expect((await fetch(`${base()}/api/workspace?token=${t}&id=${th.workspaceId}`)).status).toBe(401);
+    expect((await fetch(`${base()}/dashboard?token=${t}&ws=${th.workspaceId}`)).status).toBe(401);
+  });
+
+  it('lists the live workspace first with the history token', async () => {
+    const { ws } = await connectAndAuth(th.url, th.token, 'Alice');
+    const res = await fetch(`${base()}/api/workspaces?token=${hist()}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    const body = (await res.json()) as {
+      workspaces: Array<{ id: string; name: string; live?: boolean; online?: number; url?: string }>;
+      hidden: number;
+    };
+    expect(body.workspaces[0]).toMatchObject({ id: th.workspaceId, name: 'test-workspace', live: true, online: 1 });
+    expect(body.workspaces[0].url).toBe(`/dashboard?token=${encodeURIComponent(th.token)}`);
+    expect(body.workspaces.filter((w) => w.id === th.workspaceId)).toHaveLength(1);
+    expect(body.workspaces.slice(1).every((w) => !w.live)).toBe(true);
+    ws.close();
+  });
+
+  it('serves the master board page and keeps the live dashboard working', async () => {
+    const home = await fetch(`${base()}/home?token=${hist()}`);
+    expect(home.status).toBe(200);
+    expect(home.headers.get('x-frame-options')).toBe('DENY');
+    expect(home.headers.get('cache-control')).toBe('no-store');
+    expect(await home.text()).toContain('On this machine');
+    expect((await fetch(`${base()}/?token=${hist()}`)).status).toBe(200);
+
+    const live = await fetch(`${base()}/dashboard?token=${encodeURIComponent(th.token)}`);
+    expect(live.status).toBe(200);
+    expect(await live.text()).not.toContain(th.hub.historyToken);
+  });
+
+  it('points to the live dashboard instead of a snapshot of the running workspace', async () => {
+    const res = await fetch(`${base()}/api/workspace?token=${hist()}&id=${th.workspaceId}`);
+    expect(await res.json()).toEqual({ live: true, url: `/dashboard?token=${encodeURIComponent(th.token)}` });
+    const page = await fetch(`${base()}/dashboard?token=${hist()}&ws=${th.workspaceId}`, { redirect: 'manual' });
+    expect(page.status).toBe(302);
+    expect(page.headers.get('location')).toBe(`/dashboard?token=${encodeURIComponent(th.token)}`);
+  });
+
+  it('serves an ended workspace as a read-only record', async () => {
+    const other = await createTestHub('<b>ended</b> one');
+    sendMsg((await connectAndAuth(other.url, other.token, 'Bob')).ws, {
+      kind: 'board_update',
+      task: { id: 'T-1', title: 'Old task', status: 'open', createdBy: 'Bob', createdAt: 1, updatedAt: 1 },
+    });
+    await sleep(100);
+    other.hub.stop();
+    try {
+      const res = await fetch(`${base()}/api/workspace?token=${hist()}&id=${other.workspaceId}`);
+      expect(res.status).toBe(200);
+      const rec = (await res.json()) as Record<string, unknown> & { workspace: { name: string } };
+      expect(rec).toMatchObject({ kind: 'dashboard_sync', ended: true, peers: [], locks: [], messages: [] });
+      expect(rec.workspace.name).toBe('<b>ended</b> one');
+
+      const page = await fetch(`${base()}/dashboard?token=${hist()}&ws=${other.workspaceId}`);
+      expect(page.status).toBe(200);
+      const html = await page.text();
+      expect(html).toContain('&lt;b&gt;ended&lt;/b&gt; one');
+      expect(html).not.toContain('<b>ended</b>');
+    } finally {
+      for (const ext of ['', '-wal', '-shm']) {
+        rmSync(join(homedir(), '.tandem', 'data', `${other.workspaceId}.db${ext}`), { force: true });
+      }
+    }
+  });
+
+  it('rejects bad ids and never serves a file from outside the data dir', async () => {
+    // A real workspace database one level above the data dir
+    const outside = `TNM-out-${randomBytes(4).toString('hex')}`;
+    const db = new TandemDB(outside);
+    db.createTask({ id: 'T-1', title: 'outside-secret', status: 'open', createdBy: 'x', createdAt: 1, updatedAt: 1 });
+    db.close();
+    const moved = join(homedir(), '.tandem', `${outside}.db`);
+    renameSync(join(homedir(), '.tandem', 'data', `${outside}.db`), moved);
+    try {
+      for (const bad of [`../${outside}`, `..%2F${outside}`, 'a/b', '', 'x'.repeat(65), `${outside}.db`, '%00']) {
+        const res = await fetch(`${base()}/api/workspace?token=${hist()}&id=${bad}`);
+        expect(res.status, bad).toBe(400);
+        expect(await res.text()).not.toContain('outside-secret');
+        const page = await fetch(`${base()}/dashboard?token=${hist()}&ws=${bad}`);
+        expect(page.status, bad).toBe(400);
+      }
+      const unknown = await fetch(`${base()}/api/workspace?token=${hist()}&id=${outside}`);
+      expect(unknown.status).toBe(404);
+      expect(await unknown.text()).not.toContain('outside-secret');
+      expect((await fetch(`${base()}/dashboard?token=${hist()}&ws=TNM-none-such`)).status).toBe(404);
+    } finally {
+      rmSync(moved, { force: true });
+    }
+  });
+
+  it('is not served when the Host is not this machine (the public tunnel)', async () => {
+    const status = await new Promise<number>((resolve, reject) => {
+      request(
+        {
+          host: '127.0.0.1',
+          port: th.port,
+          path: `/api/workspaces?token=${hist()}`,
+          headers: { Host: 'something.trycloudflare.com' },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      )
+        .on('error', reject)
+        .end();
+    });
+    expect(status).toBe(403);
+  });
+
+  it('never sends the history token to a peer or a dashboard client', async () => {
+    const seen: string[] = [];
+    const record = (ws: WebSocket) => ws.on('message', (d) => seen.push(d.toString()));
+
+    const peer = new WebSocket(th.url);
+    record(peer);
+    await new Promise<void>((r) => peer.on('open', r));
+    sendMsg(peer, { kind: 'auth', token: th.token, username: 'Alice', sessionId: 'sess-a' });
+    await waitFor(peer, (m) => m.kind === 'auth_ok');
+
+    const dash = new WebSocket(th.url);
+    record(dash);
+    await new Promise<void>((r) => dash.on('open', r));
+    sendMsg(dash, { kind: 'auth', token: th.token, username: '__dashboard__', sessionId: '__dashboard__' });
+    const sync = await waitFor(dash, (m) => m.kind === 'dashboard_sync');
+    await sleep(150);
+
+    expect(JSON.stringify(sync)).not.toContain(th.hub.historyToken);
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen.join('\n')).not.toContain(th.hub.historyToken);
+    peer.close();
+    dash.close();
   });
 });

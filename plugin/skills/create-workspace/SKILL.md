@@ -1,6 +1,6 @@
 ---
 name: create-workspace
-description: Create a new InTandem pair programming workspace. Use when the user wants to start a collaboration session with other Claude Code instances.
+description: Create a new InTandem workspace. Use only when the user asks to start or create an InTandem workspace to collaborate with other people's Claude Code sessions.
 ---
 
 Create a new InTandem workspace:

@@ -8,9 +8,11 @@ import {
   clearWorkspaceConfig,
   cleanStaleSessions,
 } from './shared/config.js';
+import { clearInbox, inboxKey, pruneInboxes } from './shared/inbox.js';
 import { findRunningHub, spawnHub, stopHub } from './shared/hub-lifecycle.js';
 import { parseInvite, createShortInvite } from './shared/crypto.js';
 import { resolveShortCode, validateConnection } from './shared/invite.js';
+import { ensurePlugin } from './shared/plugin-install.js';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -54,15 +56,40 @@ function ensureMcpJson(): void {
   }
 }
 
+// Default setup: install the Claude Code plugin once, for every project. The per-project
+// .mcp.json is only the fallback, and it gives Claude the tools but not the message hooks.
+function ensureClaudeSetup(): void {
+  const result = ensurePlugin();
+  if (result === 'installed') console.log('  InTandem plugin installed in Claude Code');
+  if (result !== 'unavailable') return;
+  ensureMcpJson();
+  console.log('  Could not install the Claude Code plugin, so peer messages will not be delivered.');
+  console.log('  Fix: npm install -g intandem && intandem install');
+}
+
+function cmdInstall(): void {
+  const result = ensurePlugin();
+  if (result === 'unavailable') {
+    console.error('  Could not install the plugin. Check that `claude` is on your PATH and that');
+    console.error('  intandem is installed with `npm install -g intandem` (not run through npx).');
+    process.exit(1);
+  }
+  console.log(
+    result === 'installed' ? '  InTandem plugin installed in Claude Code.' : '  InTandem plugin is already installed.',
+  );
+}
+
 function printClaude(): void {
   console.log();
-  console.log('  Start Claude Code with InTandem enabled:');
-  console.log('    claude --dangerously-load-development-channels server:intandem');
+  console.log('  Start Claude Code (the InTandem plugin hooks deliver peer messages):');
+  console.log('    claude');
+  console.log('  Optional push mode instead of hooks:');
+  console.log('    INTANDEM_DELIVERY=channel claude --dangerously-load-development-channels server:intandem');
 }
 
 async function cmdStart(): Promise<void> {
   const username = getOrCreateUsername();
-  ensureMcpJson();
+  ensureClaudeSetup();
 
   // Idempotent: if hub already running, just print info
   const existing = findRunningHub();
@@ -122,7 +149,7 @@ async function cmdJoin(): Promise<void> {
   }
 
   const username = getOrCreateUsername();
-  ensureMcpJson();
+  ensureClaudeSetup();
 
   const invite = parseInvite(code);
   if (!invite) {
@@ -228,7 +255,15 @@ async function cmdHubDaemon(): Promise<void> {
   await startHubDaemon(daemonArgs);
 }
 
-function cmdHub(): void {
+function openInBrowser(url: string): void {
+  const openCmd = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  // A machine without a browser opener still gets the printed URL
+  spawn(openCmd, [url], { detached: true, stdio: 'ignore' })
+    .on('error', () => {})
+    .unref();
+}
+
+async function cmdHub(): Promise<void> {
   const sub = args[1];
   switch (sub) {
     case 'status': {
@@ -251,6 +286,7 @@ function cmdHub(): void {
       console.log(
         `  Dashboard: ${info.dashboardUrl ?? `http://127.0.0.1:${info.port}/dashboard?token=${encodeURIComponent(info.token)}`}`,
       );
+      if (info.homeUrl) console.log(`  All workspaces: ${info.homeUrl}`);
       console.log(`  Uptime:    ${uptimeStr}`);
       console.log(`  Max peers: ${info.maxPeers}`);
       break;
@@ -280,14 +316,21 @@ function cmdHub(): void {
     case 'dashboard': {
       const info = findRunningHub();
       if (!info) {
-        console.log('  No hub daemon running. Start one with: intandem start');
-        return;
+        // No live workspace: serve past ones read-only from this process until it is stopped
+        const { startViewer } = await import('./hub/history.js');
+        const viewer = await startViewer();
+        console.log('  No hub daemon running. Showing past workspaces (read-only).');
+        console.log(`  Opening: ${viewer.url}`);
+        console.log('  Press Ctrl+C to stop.');
+        openInBrowser(viewer.url);
+        return; // the viewer's server keeps the process alive
       }
       const url =
-        info.dashboardUrl ?? `http://127.0.0.1:${info.port}/dashboard?token=${encodeURIComponent(info.token)}`;
+        info.homeUrl ??
+        info.dashboardUrl ??
+        `http://127.0.0.1:${info.port}/dashboard?token=${encodeURIComponent(info.token)}`;
       console.log(`  Opening dashboard: ${url}`);
-      const openCmd = process.platform === 'darwin' ? 'open' : 'xdg-open';
-      spawn(openCmd, [url], { detached: true, stdio: 'ignore' }).unref();
+      openInBrowser(url);
       break;
     }
     default:
@@ -295,7 +338,7 @@ function cmdHub(): void {
       console.log('    intandem hub status          Show running hub daemon info');
       console.log('    intandem hub stop            Stop the hub daemon');
       console.log('    intandem hub logs            Show recent hub daemon logs');
-      console.log('    intandem hub dashboard       Open the workspace dashboard in a browser');
+      console.log('    intandem hub dashboard       Open all workspaces (live and past) in a browser');
       break;
   }
 }
@@ -312,10 +355,11 @@ function printHelp(): void {
   console.log('    intandem hub status             Show running hub info');
   console.log('    intandem hub stop               Stop the hub');
   console.log('    intandem hub logs               Show recent hub logs');
-  console.log('    intandem hub dashboard          Open dashboard in browser');
+  console.log('    intandem hub dashboard          Open all workspaces (live and past)');
   console.log();
   console.log('  Other:');
   console.log();
+  console.log('    intandem install                Set up the Claude Code plugin (start and join do this)');
   console.log('    intandem whoami                 Show your username');
   console.log('    intandem rename <name>          Change your username');
   console.log();
@@ -328,6 +372,9 @@ async function main(): Promise<void> {
       break;
     case 'join':
       await cmdJoin();
+      break;
+    case 'install':
+      cmdInstall();
       break;
     case 'whoami':
       cmdWhoami();
@@ -342,11 +389,13 @@ async function main(): Promise<void> {
       await cmdHubDaemon();
       break;
     case 'hub':
-      cmdHub();
+      await cmdHub();
       break;
     case 'cleanup':
       clearWorkspaceConfig();
       cleanStaleSessions();
+      clearInbox(inboxKey());
+      pruneInboxes();
       break;
     case 'help':
     case '--help':

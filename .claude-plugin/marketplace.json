@@ -1,0 +1,14 @@
+{
+  "name": "intandem",
+  "owner": {
+    "name": "sourabh-khot65",
+    "url": "https://github.com/sourabh-khot65/tandem"
+  },
+  "plugins": [
+    {
+      "name": "intandem",
+      "source": "./",
+      "description": "Connect up to 5 Claude Code sessions into a shared workspace with a task board, encrypted messages and a live dashboard."
+    }
+  ]
+}

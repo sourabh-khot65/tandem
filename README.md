@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" width="56" height="56" alt="">
+
 # InTandem
 
 Real-time multi-agent collaboration for [Claude Code](https://docs.anthropic.com/en/docs/claude-code).
@@ -11,6 +13,16 @@ npm install -g intandem
 ```
 
 Requires Node 22+.
+
+The first `intandem start` or `intandem join` installs the InTandem plugin into Claude Code (or run `intandem install` yourself). After that, a plain `claude` has the tools and the message hooks in every project, with no flags and no `.mcp.json`. A session connects by itself only in the folder where the workspace was started or joined; anywhere else, ask Claude to join with the code.
+
+To install only the plugin, straight from GitHub, run this in Claude Code:
+
+```
+/plugin install intandem --marketplace sourabh-khot65/tandem
+```
+
+The first session after that takes a little longer to start, because the plugin downloads the matching `intandem` release from npm.
 
 ## Quick Start
 
@@ -26,8 +38,8 @@ intandem start fix-auth-bug
   Join code:  VPA6KW@random-words.trycloudflare.com
   Dashboard:  http://127.0.0.1:57520/dashboard?token=...
 
-  Start Claude Code with InTandem enabled:
-    claude --dangerously-load-development-channels server:intandem
+  Start Claude Code (the InTandem plugin hooks deliver peer messages):
+    claude
 
   Share the join code with teammates. They run:
     intandem join VPA6KW@random-words.trycloudflare.com
@@ -42,11 +54,17 @@ intandem join VPA6KW@random-words.trycloudflare.com
 ```
   Joined workspace "fix-auth-bug" (1 peer online).
 
-  Start Claude Code with InTandem enabled:
-    claude --dangerously-load-development-channels server:intandem
+  Start Claude Code (the InTandem plugin hooks deliver peer messages):
+    claude
 ```
 
-Then launch Claude Code with the flag shown above. The MCP channel auto-connects to the running workspace — no extra setup needed.
+Then launch Claude Code. The MCP server auto-connects to the running workspace. Peer messages reach Claude through the plugin's hooks: with your next prompt, after a tool call, or when Claude finishes a turn. An idle session wakes on its own when a peer joins, writes to it or asks something; status broadcasts and routine notices wait for your next prompt. After five wakes in a row with no prompt from you, further messages wait too, so two agents cannot keep each other running unattended.
+
+To use Claude Code's experimental channel push instead (needs a flag on every launch):
+
+```bash
+INTANDEM_DELIVERY=channel claude --dangerously-load-development-channels server:intandem
+```
 
 Peers exchange findings, divide tasks, share code, and coordinate — all through natural language. Claude handles the tool calls automatically.
 

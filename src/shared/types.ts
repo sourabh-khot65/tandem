@@ -114,6 +114,8 @@ export interface PeerInfo {
   connectedAt: number;
   lastActiveAt: number; // timestamp of last message/action
   workingOn?: string; // what file/task they're focused on
+  cwd?: string; // working directory the peer announced
+  tools?: string[]; // MCP servers the peer announced
 }
 
 export type TaskPriority = 'critical' | 'high' | 'medium' | 'low';
@@ -208,4 +210,5 @@ export interface WorkspaceConfig {
   isCreator?: boolean;
   maxPeers?: number;
   inviteCode?: string; // short invite code for easy sharing
+  cwd?: string; // folder the workspace was started or joined from; other folders do not auto-connect
 }

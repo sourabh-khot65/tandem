@@ -51,7 +51,9 @@ The system has three layers:
 
 ### Message flow
 
-Claude A -> MCP tool call -> Channel server -> WebSocket Hub -> Channel server -> MCP notification -> Claude B
+Claude A -> MCP tool call -> Channel server -> WebSocket Hub -> Channel server -> inbox (`~/.tandem/inbox/<session>/`, one file per message) -> hook (`src/hook.ts`: UserPromptSubmit, PostToolUse, Stop) -> Claude B
+
+With `INTANDEM_DELIVERY=channel` the last two steps are replaced by the experimental `notifications/claude/channel` MCP notification (`createDeliver` in `src/channel/server.ts` picks one path, never both).
 
 ### Key design decisions
 

@@ -9,7 +9,14 @@ import {
   clearWorkspaceConfig,
   findLocalHubConfig,
 } from '../shared/config.js';
-import { findRunningHub, spawnHub, stopHub } from '../shared/hub-lifecycle.js';
+import {
+  acquireTakeoverLock,
+  findRunningHub,
+  releaseTakeoverLock,
+  spawnHub,
+  stopHub,
+  type HubDaemonInfo,
+} from '../shared/hub-lifecycle.js';
 import { resolveShortCode } from '../shared/invite.js';
 import type {
   PeerMessage,
@@ -67,6 +74,8 @@ export interface ChannelState {
 export interface PromotionResult {
   ok: boolean;
   joinCode?: string;
+  joined?: boolean; // reconnected to a hub another session started
+  replacedBy?: string; // a different workspace now runs on this machine
 }
 
 /**
@@ -74,18 +83,56 @@ export interface PromotionResult {
  * Spawns a daemon in adopt mode to reuse the existing workspace DB.
  */
 export async function promoteToHub(conn: HubConnection, state: ChannelState): Promise<PromotionResult> {
-  const config = loadWorkspaceConfig();
+  const config = loadWorkspaceConfig({ anyFolder: true });
   if (!config) return { ok: false };
+  const replacement = (): HubDaemonInfo | null => {
+    const hub = findRunningHub();
+    return hub?.workspaceId === config.workspaceId ? hub : null;
+  };
 
-  process.stderr.write(`[intandem] Hub appears dead. Spawning daemon for "${config.workspaceName}"...\n`);
+  // One hub runs per machine and spawnHub stops whatever is running. If that is a different
+  // workspace, someone started a new one here: taking over would kill it to revive the old one.
+  const other = findRunningHub();
+  if (other && other.workspaceId !== config.workspaceId) {
+    conn.disconnect();
+    return { ok: false, replacedBy: other.workspaceName };
+  }
+
+  process.stderr.write(`[intandem] Hub appears dead. Looking for a replacement for "${config.workspaceName}"...\n`);
   conn.disconnect();
 
   try {
-    const info = await spawnHub({
-      name: config.workspaceName,
-      maxPeers: config.maxPeers ?? 5,
-      adopt: { workspaceId: config.workspaceId, token: config.token },
-    });
+    let info = replacement();
+    let spawned = false;
+    if (!info && acquireTakeoverLock()) {
+      try {
+        // Checked again under the lock: another session may have finished a takeover just before us.
+        info = replacement();
+        if (!info && findRunningHub()) return { ok: false }; // a different workspace started meanwhile
+        if (!info) {
+          info = await spawnHub({
+            name: config.workspaceName,
+            maxPeers: config.maxPeers ?? 5,
+            adopt: { workspaceId: config.workspaceId, token: config.token },
+          });
+          spawned = true;
+        }
+      } finally {
+        releaseTakeoverLock();
+      }
+    }
+    // Another session holds the lock: wait for the hub it is starting.
+    for (let waited = 0; !info && waited < 35_000; waited += 500) {
+      await new Promise<void>((r) => setTimeout(r, 500));
+      info = replacement();
+    }
+    if (!info) return { ok: false };
+
+    if (!spawned) {
+      const ok = await conn.connect(info.localUrl, info.token, state.myUsername);
+      if (ok) process.stderr.write(`[intandem] Reconnected to the replacement hub for "${config.workspaceName}"\n`);
+      return { ok, joined: ok };
+    }
     state.hubDaemonPid = info.pid;
 
     saveWorkspaceConfig({
@@ -126,7 +173,25 @@ function waitForBoard(state: ChannelState): Promise<TaskItem[]> {
   });
 }
 
-export async function handleToolCall(
+// The hub's replies carry no request id and each kind has one waiting slot, so tool calls Claude
+// sends in parallel run one at a time; otherwise one takes the other's answer and the other hangs.
+const queues = new WeakMap<ChannelState, Promise<unknown>>();
+
+export function handleToolCall(
+  name: string,
+  args: Record<string, unknown>,
+  conn: HubConnection,
+  state: ChannelState,
+): Promise<ToolResult> {
+  const run = (queues.get(state) ?? Promise.resolve()).then(() => dispatch(name, args, conn, state));
+  queues.set(
+    state,
+    run.catch(() => undefined),
+  );
+  return run;
+}
+
+async function dispatch(
   name: string,
   args: Record<string, unknown>,
   conn: HubConnection,
@@ -724,7 +789,8 @@ async function handleUnlock(
   if (!file) return text('Specify a file path to unlock.');
 
   return new Promise((resolve) => {
-    state.pendingLockResolve = (result: string) => resolve(text(result));
+    // The hub answers a release with the same lock_result it uses for a lock.
+    state.pendingLockResolve = (result: string) => resolve(text(result.replace(/^Locked/, 'Unlocked')));
     conn.send({ kind: 'lock_release', filePath: file });
     setTimeout(() => {
       if (state.pendingLockResolve) {
@@ -765,7 +831,8 @@ async function handleClaimOwnership(
   const note = args.note as string | undefined;
 
   return new Promise((resolve) => {
-    state.pendingOwnResultResolve = (result: string) => resolve(text(result));
+    const done = `Claimed ${patterns.join(', ')}. Peers are warned when they lock files inside it.`;
+    state.pendingOwnResultResolve = (result: string) => resolve(text(result === 'Done.' ? done : result));
     conn.send({ kind: 'own_claim', patterns, note });
     setTimeout(() => {
       if (state.pendingOwnResultResolve) {
@@ -785,7 +852,8 @@ async function handleReleaseOwnership(
   const patterns = args.patterns as string[] | undefined;
 
   return new Promise((resolve) => {
-    state.pendingOwnResultResolve = (result: string) => resolve(text(result));
+    const done = patterns?.length ? `Released ${patterns.join(', ')}.` : 'Released all your ownership claims.';
+    state.pendingOwnResultResolve = (result: string) => resolve(text(result === 'Done.' ? done : result));
     conn.send({ kind: 'own_release', patterns });
     setTimeout(() => {
       if (state.pendingOwnResultResolve) {
@@ -1064,7 +1132,7 @@ async function handleRejoin(conn: HubConnection, state: ChannelState): Promise<T
   conn.intentionalLeave = false;
 
   const daemonInfo = findRunningHub();
-  let config = loadWorkspaceConfig();
+  let config = loadWorkspaceConfig({ anyFolder: true });
   if (!config && daemonInfo) {
     config = {
       hubUrl: daemonInfo.localUrl,

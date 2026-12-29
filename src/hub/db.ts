@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { join } from 'node:path';
-import { mkdirSync, existsSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import type {
   TaskItem,
@@ -16,6 +16,7 @@ import type {
 } from '../shared/types.js';
 
 const DATA_DIR = join(homedir(), '.tandem', 'data');
+const MAX_READONLY_BYTES = 64 * 1024 * 1024;
 
 interface TaskRow {
   id: string;
@@ -104,7 +105,23 @@ function rowToTask(row: TaskRow): TaskItem {
 export class TandemDB {
   private db: Database.Database;
 
-  constructor(workspaceId: string) {
+  /** With readOnlyPath the file is read as it is: no schema init, no pragma, and the database is never written. */
+  constructor(workspaceId: string, readOnlyPath?: string) {
+    if (readOnlyPath) {
+      if (existsSync(`${readOnlyPath}-wal`)) {
+        // The hub is running or did not shut down cleanly: recent writes are only in the -wal file, so read through it.
+        this.db = new Database(readOnlyPath, { readonly: true, fileMustExist: true, timeout: 200 });
+      } else {
+        // Even a read-only open of a WAL-mode file creates -wal and -shm files beside it. To leave the folder
+        // untouched, load the bytes and open that copy in memory; SQLite only accepts it marked as non-WAL
+        // (header bytes 18 and 19).
+        if (statSync(readOnlyPath).size > MAX_READONLY_BYTES) throw new Error('Database too large to read');
+        const bytes = readFileSync(readOnlyPath);
+        if (bytes.length > 19) bytes[18] = bytes[19] = 1;
+        this.db = new Database(bytes);
+      }
+      return;
+    }
     if (!existsSync(DATA_DIR)) {
       mkdirSync(DATA_DIR, { recursive: true });
     }
@@ -205,7 +222,65 @@ export class TandemDB {
         timestamp INTEGER NOT NULL,
         UNIQUE(spec_id, reviewer, version)
       );
+
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `);
+  }
+
+  // ── Workspace metadata (name, created_at), read by the master board ──
+
+  /** Records the name and creation time once; an adopted workspace keeps what it already has. */
+  rememberWorkspace(name: string): void {
+    const put = this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING');
+    put.run('created_at', String(Date.now()));
+    if (!this.getMeta('name')) {
+      this.db
+        .prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+        .run('name', name);
+    }
+  }
+
+  /** Null when the key is unset or the file predates the meta table. */
+  getMeta(key: string): string | null {
+    try {
+      const row = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined;
+      return row?.value ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  doneTaskCount(): number {
+    return (this.db.prepare("SELECT COUNT(*) as count FROM tasks WHERE status = 'done'").get() as { count: number })
+      .count;
+  }
+
+  /** Names of the first few people in the activity log, for avatars on the master board. */
+  memberNames(limit = 6): string[] {
+    const rows = this.db
+      .prepare("SELECT actor FROM activity_log WHERE actor != 'system' GROUP BY actor ORDER BY MIN(id) LIMIT ?")
+      .all(limit) as Array<{ actor: string }>;
+    return rows.map((r) => r.actor);
+  }
+
+  urgentFindingCount(): number {
+    return (
+      this.db.prepare("SELECT COUNT(*) as count FROM findings WHERE severity IN ('critical', 'high')").get() as {
+        count: number;
+      }
+    ).count;
+  }
+
+  /** Distinct people in the activity log (which keeps the last 200 entries). */
+  memberCount(): number {
+    return (
+      this.db.prepare("SELECT COUNT(DISTINCT actor) as count FROM activity_log WHERE actor != 'system'").get() as {
+        count: number;
+      }
+    ).count;
   }
 
   createTask(task: TaskItem): void {
