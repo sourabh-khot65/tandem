@@ -14,11 +14,13 @@ describe('hookOutput', () => {
     expect(parsed.hookSpecificOutput.additionalContext).toContain('[finding from ann]\n> cart API is done');
   });
 
-  it('Stop blocks with a fixed reason of our own, the peer text only quoted below it', () => {
+  it('Stop continues with context, not a block, under a fixed line of our own with the peer text quoted below it', () => {
     const parsed = JSON.parse(hookOutput({ hook_event_name: 'Stop' }, [finding])!);
-    expect(parsed.decision).toBe('block');
-    expect(parsed.reason.startsWith('InTandem peer messages arrived')).toBe(true);
-    expect(parsed.reason).toContain('> cart API is done');
+    expect(parsed.decision).toBeUndefined();
+    expect(parsed.hookSpecificOutput.hookEventName).toBe('Stop');
+    const context = parsed.hookSpecificOutput.additionalContext;
+    expect(context.startsWith('InTandem peer messages arrived')).toBe(true);
+    expect(context).toContain('> cart API is done');
   });
 
   it('returns null for no entries or an event it does not handle', () => {

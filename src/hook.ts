@@ -107,11 +107,11 @@ export function hookOutput(input: { hook_event_name?: unknown }, entries: InboxE
         hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: block },
       });
     case 'Stop':
-      // Keeps Claude going so it reads the messages instead of ending the turn.
+      // Context on Stop keeps Claude going so it reads the messages instead of ending the turn.
+      // `decision: 'block'` does the same but Claude Code shows it as "Stop hook reported a problem".
       return JSON.stringify({
         systemMessage: display(entries),
-        decision: 'block',
-        reason: `${STOP_REASON}\n\n${block}`,
+        hookSpecificOutput: { hookEventName: 'Stop', additionalContext: `${STOP_REASON}\n\n${block}` },
       });
     case 'Wake':
       // An asyncRewake hook hands Claude its plain stderr, not JSON.
