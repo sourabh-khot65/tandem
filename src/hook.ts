@@ -26,9 +26,9 @@ const STOP_REASON = 'InTandem peer messages arrived while you were working. Read
 const MAX_OUTPUT_CHARS = 9500;
 
 const WAKE_REASON =
-  'New messages from peers in the InTandem workspace. Show the user each message as "name: text", word for ' +
-  'word when it is short, then answer the peer with intandem_send if it asks or expects a reply. Do not ' +
-  'mention hooks or how the messages arrived.';
+  'New messages from peers in the InTandem workspace. The user has already been shown them word for word, so do ' +
+  'not repeat them. Answer the peer with intandem_send if it asks or expects a reply, and tell the user in a ' +
+  'line what you did. Do not mention hooks or how the messages arrived.';
 
 // 'Wake' is not a Claude Code event: it is the idle waiter below asking for the same rendering.
 const EVENTS = new Set(['UserPromptSubmit', 'PostToolUse', 'Stop', 'Wake']);
@@ -53,8 +53,10 @@ function quote(content: string): string {
 /**
  * Worth a turn of its own: a message a peer wrote (not a routine notice such as joined, board
  * updated, lock taken) that is addressed to this session or is more than a status broadcast.
+ * A peer joining counts too.
  */
 function isPeerMessage(e: InboxEntry): boolean {
+  if (e.meta?.peer && e.meta.event === 'joined') return true; // whoever created the workspace is waiting for this
   if (!e.meta?.peer || e.meta.event) return false;
   return Boolean(e.meta.to) || e.meta.type !== 'status';
 }
@@ -74,6 +76,25 @@ function wakeCount(file: string): number {
   }
 }
 
+/**
+ * What the user sees in the terminal: one "← name: text" line per message. Peer text goes to a
+ * terminal here, so control characters (escape sequences, newlines) are replaced.
+ */
+export function display(entries: InboxEntry[]): string {
+  const flat = (v: unknown) =>
+    String(v)
+      .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+      .trim();
+  return entries
+    .map((e) => {
+      const text = flat(e.content);
+      // A routine notice already names the peer in its text.
+      const who = e.meta?.peer && !e.meta.event ? `${flat(e.meta.peer)}: ` : '';
+      return `← ${who}${text.length > 300 ? `${text.slice(0, 300)}…` : text}`;
+    })
+    .join('\n');
+}
+
 /** The stdout a hook prints for this event, or null when there is nothing to say. */
 export function hookOutput(input: { hook_event_name?: unknown }, entries: InboxEntry[]): string | null {
   if (entries.length === 0) return null;
@@ -82,11 +103,16 @@ export function hookOutput(input: { hook_event_name?: unknown }, entries: InboxE
     case 'UserPromptSubmit':
     case 'PostToolUse':
       return JSON.stringify({
+        systemMessage: display(entries),
         hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: block },
       });
     case 'Stop':
       // Keeps Claude going so it reads the messages instead of ending the turn.
-      return JSON.stringify({ decision: 'block', reason: `${STOP_REASON}\n\n${block}` });
+      return JSON.stringify({
+        systemMessage: display(entries),
+        decision: 'block',
+        reason: `${STOP_REASON}\n\n${block}`,
+      });
     case 'Wake':
       // An asyncRewake hook hands Claude its plain stderr, not JSON.
       return `${WAKE_REASON}\n\n${block}`;
@@ -104,7 +130,10 @@ interface HookInput {
 }
 
 /** What to print for this hook run and which inbox files that delivers; null when the run stays silent. */
-export function collect(input: HookInput, pending: PendingEntry[]): { out: string; delivered: string[] } | null {
+export function collect(
+  input: HookInput,
+  pending: PendingEntry[],
+): { out: string; delivered: string[]; entries: InboxEntry[] } | null {
   if (typeof input.hook_event_name !== 'string' || !EVENTS.has(input.hook_event_name)) return null;
   // A subagent's hooks fire too; the messages belong to the main conversation.
   if (input.agent_id || pending.length === 0) return null;
@@ -139,7 +168,8 @@ export function collect(input: HookInput, pending: PendingEntry[]): { out: strin
       out = hookOutput(input, [{ ...e, content: `${e.content.slice(0, keep)}… [cut]` }])!;
     }
   }
-  return { out, delivered: pending.slice(0, n).map((p) => p.file) };
+  const sent = pending.slice(0, n);
+  return { out, delivered: sent.map((p) => p.file), entries: sent.map((p) => p.entry) };
 }
 
 // One directory read per tick while idle; a message is handed over within about half a second.
@@ -186,6 +216,8 @@ async function waitForMessages(): Promise<void> {
     await new Promise<void>((resolve) => process.stderr.write(out, () => resolve()));
     removeInbox(result.delivered);
     writeFileSync(join(inboxDir(key), '.wakes'), String(wakes + 1), { mode: 0o600 });
+    // A background hook cannot show text to the user; the prompt hook of the turn it wakes can.
+    writeFileSync(join(inboxDir(key), '.show'), display(result.entries), { mode: 0o600 });
     trace(`Wake delivered ${result.delivered.length} to ${key}`);
     process.exitCode = 2;
     return;
@@ -207,12 +239,26 @@ async function main(): Promise<void> {
   if (isPrompt && !String(input.prompt).startsWith('<task-notification>')) {
     rmSync(join(inboxDir(key), '.wakes'), { force: true });
   }
+  let shown = '';
+  if (isPrompt) {
+    const file = join(inboxDir(key), '.show');
+    try {
+      shown = readFileSync(file, 'utf-8');
+      rmSync(file, { force: true });
+    } catch {
+      /* no wake left anything to show */
+    }
+  }
   const result = collect(input, listInbox(key));
-  if (!result) return;
+  if (!result && !shown) return;
+  let out = result ? result.out : JSON.stringify({ systemMessage: shown });
+  if (result && shown) {
+    const parsed = JSON.parse(result.out);
+    out = JSON.stringify({ ...parsed, systemMessage: `${shown}\n${parsed.systemMessage}` });
+  }
   // Print first, delete after: a hook killed in between repeats a message rather than losing it.
-  await new Promise<void>((resolve, reject) =>
-    process.stdout.write(result.out, (err) => (err ? reject(err) : resolve())),
-  );
+  await new Promise<void>((resolve, reject) => process.stdout.write(out, (err) => (err ? reject(err) : resolve())));
+  if (!result) return;
   removeInbox(result.delivered);
   trace(`${input.hook_event_name} delivered ${result.delivered.length} to ${key}`);
 }

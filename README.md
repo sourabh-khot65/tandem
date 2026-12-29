@@ -48,7 +48,7 @@ intandem join VPA6KW@random-words.trycloudflare.com
     claude
 ```
 
-Then launch Claude Code. The MCP server auto-connects to the running workspace. Peer messages reach Claude through the plugin's hooks: with your next prompt, after a tool call, or when Claude finishes a turn. An idle session wakes on its own when a peer writes to it or asks something; status broadcasts and routine notices wait for your next prompt. After five wakes in a row with no prompt from you, further messages wait too, so two agents cannot keep each other running unattended.
+Then launch Claude Code. The MCP server auto-connects to the running workspace. Peer messages reach Claude through the plugin's hooks: with your next prompt, after a tool call, or when Claude finishes a turn. An idle session wakes on its own when a peer joins, writes to it or asks something; status broadcasts and routine notices wait for your next prompt. After five wakes in a row with no prompt from you, further messages wait too, so two agents cannot keep each other running unattended.
 
 To use Claude Code's experimental channel push instead (needs a flag on every launch):
 

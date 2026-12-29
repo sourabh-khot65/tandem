@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { collect, hookOutput } from '../../src/hook.js';
+import { collect, display, hookOutput } from '../../src/hook.js';
 import type { InboxEntry } from '../../src/shared/inbox.js';
 
 const finding: InboxEntry = { ts: 1, content: 'cart API is done', meta: { peer: 'ann', type: 'finding' } };
-const notice: InboxEntry = { ts: 2, content: 'ann joined', meta: { peer: 'ann', type: 'status', event: 'joined' } };
+const notice: InboxEntry = { ts: 2, content: 'ann left', meta: { peer: 'ann', type: 'status', event: 'left' } };
 const pending = (...entries: InboxEntry[]) => entries.map((entry, i) => ({ file: `/inbox/${i}.json`, entry }));
 const context = (out: string) => JSON.parse(out).hookSpecificOutput.additionalContext as string;
 
@@ -47,7 +47,7 @@ describe('collect', () => {
   it('delivers everything pending and reports which files that was', () => {
     const result = collect({ hook_event_name: 'PostToolUse', prompt_id: 'p1' }, pending(finding, notice))!;
     expect(result.delivered).toEqual(['/inbox/0.json', '/inbox/1.json']);
-    expect(context(result.out)).toContain('> ann joined');
+    expect(context(result.out)).toContain('> ann left');
   });
 
   it('stays silent for subagents, unknown events and an empty inbox', () => {
@@ -102,8 +102,13 @@ describe('idle wake', () => {
     expect(() => JSON.parse(result!.out)).toThrow();
   });
 
+  it('wakes when a peer joins', () => {
+    const joined = { ts: 1, content: 'Bob joined', meta: { peer: 'Bob', type: 'status', event: 'joined' } };
+    expect(collect({ hook_event_name: 'Wake' }, pending(joined))?.delivered).toEqual(['/x/1.json']);
+  });
+
   it('does not wake for a routine notice', () => {
-    const notice = { ts: 1, content: 'Bob joined', meta: { peer: 'Bob', type: 'status', event: 'joined' } };
+    const notice = { ts: 1, content: 'Bob left', meta: { peer: 'Bob', type: 'status', event: 'left' } };
     expect(collect({ hook_event_name: 'Wake' }, pending(notice))).toBeNull();
   });
 });
@@ -128,5 +133,17 @@ describe('tool calls the model never sees', () => {
     const call = { hook_event_name: 'PostToolUse', prompt_id: 'p1' };
     expect(collect({ ...call, tool_use_id: 'toolu_plugin_1f71' }, pending)).toBeNull();
     expect(collect({ ...call, tool_use_id: 'toolu_01AbC' }, pending)?.delivered).toEqual(['/x/1.json']);
+  });
+});
+
+describe('what the user sees', () => {
+  it('one arrow line per message, with control characters removed', () => {
+    const esc: InboxEntry = { ts: 1, content: 'hi\u001b[31m\nthere', meta: { peer: 'Bob', type: 'chat' } };
+    expect(display([esc, notice])).toBe('← Bob: hi [31m there\n← ann left');
+  });
+
+  it('every delivery carries the lines as a message for the user', () => {
+    const parsed = JSON.parse(hookOutput({ hook_event_name: 'PostToolUse' }, [finding])!);
+    expect(parsed.systemMessage).toBe('← ann: cart API is done');
   });
 });
