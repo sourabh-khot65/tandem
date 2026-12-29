@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" width="56" height="56" alt="">
+
 # InTandem
 
 Real-time multi-agent collaboration for [Claude Code](https://docs.anthropic.com/en/docs/claude-code).

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="InTandem">
+  <rect x=".5" y=".5" width="31" height="31" rx="8" fill="#0b0d12" stroke="#232838"/>
+  <g fill="none" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 13.5l5.5 5.5L9 24.5" stroke="#4fd1a5"/>
+    <path d="M17.5 7.5L23 13l-5.5 5.5" stroke="#7c8cff"/>
+  </g>
+</svg>
