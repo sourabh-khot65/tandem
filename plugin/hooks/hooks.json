@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.js\" prompt",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/plugin/run.mjs\" hook prompt",
             "timeout": 5
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.js\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/plugin/run.mjs\" hook",
             "timeout": 5
           }
         ]
@@ -27,12 +27,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.js\"",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/plugin/run.mjs\" hook",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.js\" wait",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/plugin/run.mjs\" hook wait",
             "asyncRewake": true,
             "timeout": 86400
           }
@@ -45,7 +45,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/cli.js\" cleanup 2>/dev/null || true"
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/plugin/run.mjs\" cli cleanup 2>/dev/null || true"
           }
         ]
       }
@@ -55,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/dist/hook.js\" wait",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/plugin/run.mjs\" hook wait",
             "asyncRewake": true,
             "timeout": 86400
           }

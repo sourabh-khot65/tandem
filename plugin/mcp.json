@@ -2,7 +2,7 @@
   "mcpServers": {
     "intandem": {
       "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/cli.js", "channel"]
+      "args": ["${CLAUDE_PLUGIN_ROOT}/plugin/run.mjs", "cli", "channel"]
     }
   }
 }

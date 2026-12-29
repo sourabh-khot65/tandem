@@ -16,6 +16,14 @@ Requires Node 22+.
 
 The first `intandem start` or `intandem join` installs the InTandem plugin into Claude Code (or run `intandem install` yourself). After that, a plain `claude` has the tools and the message hooks in every project, with no flags and no `.mcp.json`. A session connects by itself only in the folder where the workspace was started or joined; anywhere else, ask Claude to join with the code.
 
+To install only the plugin, straight from GitHub, run this in Claude Code:
+
+```
+/plugin install intandem --marketplace sourabh-khot65/tandem
+```
+
+The first session after that takes a little longer to start, because the plugin downloads the matching `intandem` release from npm.
+
 ## Quick Start
 
 **Start a workspace:**
